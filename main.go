@@ -1,0 +1,347 @@
+// arbit-launcher opens a separate Chrome profile on this computer and lets the Arbit browser agent drive it.
+// It dials out to the server, so no inbound port or firewall change is needed.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const defaultServer = "https://agent.arbitapi.com"
+
+type config struct {
+	Key    string `json:"key,omitempty"`
+	Token  string `json:"token,omitempty"` // from pairing; opens the relay only, not an API key
+	Server string `json:"server,omitempty"`
+}
+
+func configDir() (string, error) {
+	d, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "arbit-launcher"), nil
+}
+
+func loadConfig(dir string) config {
+	var c config
+	if b, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	return c
+}
+
+func saveConfig(dir string, c config) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(c)
+	p := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(p, 0o600) // WriteFile keeps the mode of an existing file
+}
+
+// looksLikeCode reports whether s is a pairing code (XXXX-XXXX) rather than an API key.
+func looksLikeCode(s string) bool {
+	s = strings.ReplaceAll(strings.TrimSpace(s), "-", "")
+	if len(s) != 8 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// claimCode trades a pairing code for a launcher token (POST /api/pair/claim).
+func claimCode(server, code string) (string, error) {
+	base, err := httpBase(server)
+	if err != nil {
+		return "", err
+	}
+	body, _ := json.Marshal(map[string]string{"code": code})
+	cl := http.Client{Timeout: 15 * time.Second}
+	resp, err := cl.Post(base+"/api/pair/claim", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Token  string `json:"token"`
+		Detail any    `json:"detail"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out)
+	if resp.StatusCode != 200 || out.Token == "" {
+		if d, ok := out.Detail.(string); ok && d != "" {
+			return "", errors.New(d)
+		}
+		return "", fmt.Errorf("server answered %s", resp.Status)
+	}
+	return out.Token, nil
+}
+
+// httpBase turns the server address into https://host (or http:// for ws:// and http://).
+func httpBase(server string) (string, error) {
+	r, err := relayURL(server)
+	if err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(r)
+	if u.Scheme == "wss" {
+		u.Scheme = "https"
+	} else {
+		u.Scheme = "http"
+	}
+	u.Path = ""
+	return u.String(), nil
+}
+
+// relayURL turns https://host or wss://host (with or without a path) into wss://host/api/relay.
+func relayURL(server string) (string, error) {
+	if !strings.Contains(server, "://") {
+		server = "https://" + server
+	}
+	u, err := url.Parse(server)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("bad server address %q", server)
+	}
+	switch u.Scheme {
+	case "https", "wss":
+		u.Scheme = "wss"
+	case "http", "ws":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("bad server address %q", server)
+	}
+	u.Path, u.RawQuery = "/api/relay", ""
+	return u.String(), nil
+}
+
+func logf(format string, a ...any) {
+	fmt.Printf("%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+}
+
+func main() {
+	key := flag.String("key", "", "your Arbit agent API key (saved for next time)")
+	server := flag.String("server", "", "Arbit server (default "+defaultServer+")")
+	chrome := flag.String("chrome", "", "path to Chrome, Edge or Chromium (default: find one)")
+	profile := flag.String("profile", "", "profile folder (default: arbit-agent-profile in the config folder)")
+	pairCode := flag.String("pair", "", "pairing code shown on the Arbit web page (saved as a token; no API key needed)")
+	forget := flag.Bool("forget", false, "delete the saved key or pairing and exit")
+	flag.Parse()
+
+	dir, err := configDir()
+	if err != nil {
+		fatal("no config folder: %v", err)
+	}
+	if *forget {
+		_ = os.Remove(filepath.Join(dir, "config.json"))
+		fmt.Println("Saved key deleted.")
+		return
+	}
+	cfg := loadConfig(dir)
+	if *key != "" {
+		cfg.Key = strings.TrimSpace(*key)
+		if err := saveConfig(dir, cfg); err != nil {
+			fatal("could not save the key: %v", err)
+		}
+	}
+	if *server != "" {
+		cfg.Server = *server
+	}
+	if cfg.Server == "" {
+		cfg.Server = defaultServer
+	}
+	code := strings.TrimSpace(*pairCode)
+	if code == "" && cfg.Key == "" && cfg.Token == "" {
+		fmt.Print("Enter the pairing code from the Arbit web page (or paste your API key): ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		line = strings.TrimSpace(line)
+		if line == "" {
+			fatal("nothing entered")
+		}
+		if looksLikeCode(line) {
+			code = line
+		} else {
+			cfg.Key = line
+		}
+	}
+	if code != "" {
+		tok, err := claimCode(cfg.Server, code)
+		if err != nil {
+			fatal("pairing failed: %v", err)
+		}
+		cfg.Token, cfg.Key = tok, "" // the token replaces any saved key
+		logf("paired")
+	}
+	if code != "" || cfg.Key != "" {
+		if err := saveConfig(dir, cfg); err != nil {
+			fatal("could not save the pairing: %v", err)
+		}
+		logf("saved in %s", dir)
+	}
+	secret := cfg.Token
+	if secret == "" {
+		secret = cfg.Key
+	}
+	endpoint, err := relayURL(cfg.Server)
+	if err != nil {
+		fatal("%v", err)
+	}
+
+	path := *chrome
+	if path == "" {
+		if path, err = findChrome(); err != nil {
+			fatal("%v", err)
+		}
+	}
+	prof := *profile
+	if prof == "" {
+		prof = filepath.Join(dir, "arbit-agent-profile")
+	}
+	br, err := startChrome(path, prof, 0)
+	if err != nil {
+		fatal("%v", err)
+	}
+	logf("browser open (separate profile: %s)", prof)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		select {
+		case <-br.Done:
+			logf("browser closed")
+			stop()
+		case <-ctx.Done():
+		}
+	}()
+
+	err = runTunnel(ctx, endpoint, secret, br)
+	logf("closing the browser")
+	br.Close()
+	if err != nil {
+		fatal("%v", err)
+	}
+}
+
+func fatal(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "arbit-launcher: "+format+"\n", a...)
+	os.Exit(1)
+}
+
+// runTunnel keeps one websocket to the server until ctx ends, reconnecting with backoff.
+func runTunnel(ctx context.Context, endpoint, key string, br *Browser) error {
+	backoff := time.Second
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := tunnelOnce(ctx, endpoint, key, br)
+		if ctx.Err() != nil {
+			return nil
+		}
+		var fe fatalErr
+		if errors.As(err, &fe) {
+			return fe
+		}
+		if time.Since(started) > time.Minute {
+			backoff = time.Second
+		}
+		logf("disconnected (%v); retrying in %s", err, backoff)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+		if backoff *= 2; backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+	}
+	return nil
+}
+
+type fatalErr string
+
+func (e fatalErr) Error() string { return string(e) }
+
+func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
+	h := http.Header{}
+	if key != "" {
+		h.Set("Authorization", "Bearer "+key)
+	}
+	d := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
+	ws, resp, err := d.DialContext(ctx, endpoint, h)
+	if err != nil {
+		if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
+			return fatalErr("the server did not accept this launcher's key or pairing (run with --pair <code> or --key to set it again)")
+		}
+		return err
+	}
+	defer ws.Close()
+	ws.SetReadLimit(64 << 20)
+
+	var wmu sync.Mutex
+	send := func(f Frame) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		return ws.WriteJSON(f)
+	}
+	mux := NewMux(br.Port, send, func(text string) { logf("task running: %s", oneLine(text)) })
+	defer mux.CloseAll()
+	logf("connected to %s", ws.RemoteAddr())
+
+	go func() { // Ctrl+C: close the tunnel
+		<-ctx.Done()
+		wmu.Lock()
+		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "bye"), time.Now().Add(time.Second))
+		wmu.Unlock()
+		ws.Close()
+	}()
+	for {
+		_, data, err := ws.ReadMessage()
+		if err != nil {
+			var ce *websocket.CloseError
+			if errors.As(err, &ce) {
+				switch ce.Code {
+				case 4000:
+					return fatalErr("another launcher with this key connected; this one is closing")
+				case 4401: // also sent when the pairing is revoked
+					return fatalErr("the server did not accept this launcher's key or pairing (run with --pair <code> or --key to set it again)")
+				}
+			}
+			return err
+		}
+		f, err := parseFrame(data)
+		if err != nil {
+			continue
+		}
+		mux.Handle(f)
+	}
+}
+
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 200 {
+		return string(r[:200]) + "..."
+	}
+	return s
+}
