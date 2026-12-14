@@ -148,6 +148,8 @@ func main() {
 	chrome := flag.String("chrome", "", "path to Chrome, Edge or Chromium (default: find one)")
 	profile := flag.String("profile", "", "profile folder (default: arbit-agent-profile in the config folder)")
 	pairCode := flag.String("pair", "", "pairing code shown on the Arbit web page (saved as a token; no API key needed)")
+	noPanel := flag.Bool("no-panel", false, "do not serve the control panel on 127.0.0.1")
+	noOpen := flag.Bool("no-open", false, "do not open the control panel in your browser at start")
 	forget := flag.Bool("forget", false, "delete the saved key or pairing and exit")
 	flag.Parse()
 
@@ -225,12 +227,28 @@ func main() {
 		fatal("%v", err)
 	}
 	logf("browser open (separate profile: %s)", prof)
+	state.set(func(s *State) { s.Browser, s.Server, s.Paired = true, cfg.Server, cfg.Token != "" })
+	if !*noPanel {
+		p, err := NewPanel(cfg.Server, secret, state)
+		if err != nil {
+			fatal("control panel: %v", err)
+		}
+		link, err := p.Start(47821)
+		if err != nil {
+			fatal("control panel: %v", err)
+		}
+		logf("control panel: %s", link)
+		if !*noOpen {
+			_ = openURL(link)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
 		select {
 		case <-br.Done:
+			state.set(func(s *State) { s.Browser = false })
 			logf("browser closed")
 			stop()
 		case <-ctx.Done():
@@ -267,6 +285,8 @@ func runTunnel(ctx context.Context, endpoint, key string, br *Browser) error {
 			backoff = time.Second
 		}
 		logf("disconnected (%v); retrying in %s", err, backoff)
+		msg := fmt.Sprintf("reconnecting in %s", backoff)
+		state.set(func(s *State) { s.Connected, s.Message = false, msg })
 		select {
 		case <-ctx.Done():
 			return nil
@@ -278,6 +298,9 @@ func runTunnel(ctx context.Context, endpoint, key string, br *Browser) error {
 	}
 	return nil
 }
+
+// state is what the control panel shows about this launcher.
+var state = &State{}
 
 type fatalErr string
 
@@ -308,6 +331,8 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 	mux := NewMux(br.Port, send, func(text string) { logf("task running: %s", oneLine(text)) })
 	defer mux.CloseAll()
 	logf("connected to %s", ws.RemoteAddr())
+	state.set(func(s *State) { s.Connected, s.Message = true, "" })
+	defer state.set(func(s *State) { s.Connected = false })
 
 	go func() { // Ctrl+C: close the tunnel
 		<-ctx.Done()

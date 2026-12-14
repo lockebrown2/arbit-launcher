@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arbit on this computer</title>
+<style>
+  :root { --bg:#0b0f17; --card:#121826; --line:#243049; --text:#e6e9ef; --muted:#8b95a7; --acc:#7c9cff; --ok:#3ecf8e; --bad:#ff6b6b; --warn:#f5b83d; }
+  * { box-sizing:border-box; } body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:12px 18px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; font-weight:600; } .pill { font-size:12px; padding:3px 9px; border-radius:99px; border:1px solid var(--line); color:var(--muted); }
+  .pill.on { color:var(--ok); border-color:#1f5c43; } .pill.off { color:var(--bad); border-color:#5c2a2a; }
+  main { display:grid; grid-template-columns:minmax(300px,380px) 1fr; gap:16px; padding:16px 18px; }
+  @media (max-width:760px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  textarea { width:100%; min-height:110px; resize:vertical; background:#0d1320; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; font:inherit; }
+  .row { display:flex; align-items:center; gap:8px; margin-top:10px; flex-wrap:wrap; } label { color:var(--muted); font-size:13px; }
+  input[type=number] { width:64px; background:#0d1320; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px; }
+  button { background:var(--acc); color:#0b0f17; border:0; border-radius:8px; padding:8px 16px; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); font-weight:500; padding:5px 10px; }
+  button.danger { background:var(--bad); color:#fff; } button:disabled { opacity:.45; cursor:default; }
+  h2 { font-size:14px; margin:0 0 8px; color:var(--muted); font-weight:600; }
+  .hist div { padding:6px 4px; border-bottom:1px solid var(--line); cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+  .hist div:hover, .hist div.sel { color:var(--text); }
+  .status { font-weight:600; } .status.running,.status.queued { color:var(--warn); } .status.done { color:var(--ok); } .status.error,.status.stopped { color:var(--bad); }
+  .log { max-height:46vh; overflow:auto; font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace; background:#0d1320; border:1px solid var(--line); border-radius:8px; padding:8px; white-space:pre-wrap; margin-top:10px; }
+  .result { white-space:pre-wrap; margin-top:12px; padding:10px; border-left:3px solid var(--ok); background:#0f1a17; border-radius:4px; }
+  .err { color:var(--bad); margin-top:10px; white-space:pre-wrap; } .alert { margin-top:10px; padding:10px; border:1px solid #7a5a12; background:#231b08; border-radius:8px; }
+  a { color:var(--acc); } .muted { color:var(--muted); font-size:12.5px; } .files { margin-top:6px; }
+</style></head><body>
+<header><h1>Arbit on this computer</h1><span id="conn" class="pill">…</span><span id="brw" class="pill">…</span><span id="srv" class="muted" style="margin-left:auto"></span></header>
+<main>
+  <section>
+    <div class="card">
+      <textarea id="task" placeholder="What should the agent do in your Chrome window?"></textarea>
+      <div class="row"><label>Files <input id="files" type="file" multiple></label></div>
+      <div class="row"><label>Max steps <input id="steps" type="number" min="1" max="100" value="25"></label>
+        <label><input id="keep" type="checkbox"> Keep the browser session for follow-ups</label></div>
+      <div class="row"><button id="run">Run</button><span id="sess" class="muted"></span><button id="endsess" class="ghost" style="display:none">End session</button></div>
+      <div id="formerr" class="err"></div>
+    </div>
+    <div class="card hist" style="margin-top:16px"><h2>History</h2><div id="hist" class="muted">No tasks yet.</div></div>
+  </section>
+  <section class="card" id="view"><p class="muted">Run a task. The agent works in the separate Chrome window the launcher opened; you can watch it there and click in it any time.</p></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let cur = null, session = null, poll = null;
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {'X-Arbit-Panel': '1', ...(opts.body ? {'Content-Type': 'application/json'} : {})}});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const d = j.detail; throw new Error((d && d.message) || (typeof d === 'string' ? d : '') || ('HTTP ' + r.status)); }
+  return j;
+}
+async function status() {
+  try {
+    const s = await api('/local/status');
+    $('conn').textContent = s.connected ? 'connected' : 'not connected'; $('conn').className = 'pill ' + (s.connected ? 'on' : 'off');
+    $('brw').textContent = s.browser ? 'browser open' : 'browser closed'; $('brw').className = 'pill ' + (s.browser ? 'on' : 'off');
+    $('srv').textContent = s.server + (s.message ? ' · ' + s.message : '');
+    $('run').disabled = !s.connected || !s.browser;
+  } catch (e) { $('conn').textContent = 'launcher stopped'; $('conn').className = 'pill off'; $('run').disabled = true; }
+}
+const asDataUrl = f => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => bad(r.error); r.readAsDataURL(f); });
+$('run').onclick = async () => {
+  const task = $('task').value.trim(); $('formerr').textContent = '';
+  if (!task) { $('task').focus(); return; }
+  $('run').disabled = true;
+  try {
+    const files = await Promise.all([...$('files').files].map(async f => ({name: f.name, data: await asDataUrl(f)})));
+    const body = {task, max_steps: +$('steps').value || 25, browser: 'desktop', ...(files.length ? {files} : {})};
+    if ($('keep').checked) Object.assign(body, session ? {session_id: session} : {new_session: true});
+    const t = await api('/api/tasks', {method: 'POST', body: JSON.stringify(body)});
+    if ($('keep').checked && t.session_id) session = t.session_id;
+    $('task').value = ''; $('files').value = '';
+    show(t.id); history();
+  } catch (e) {
+    $('formerr').textContent = e.message;
+    if (/session has ended/.test(e.message)) session = null;
+  } finally { sessUI(); status(); }
+};
+$('task').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('run').click(); };
+function sessUI() {
+  $('sess').textContent = session ? 'Session ' + session.slice(0, 6) + ' open' : '';
+  $('endsess').style.display = session ? '' : 'none';
+}
+$('keep').onchange = () => { if (!$('keep').checked && session) $('endsess').click(); };
+$('endsess').onclick = async () => { const s = session; session = null; sessUI(); try { await api('/api/sessions/' + s, {method: 'DELETE'}); } catch (e) {} };
+function show(id) { cur = id; clearInterval(poll); render(); poll = setInterval(render, 1000); }
+async function render() {
+  if (!cur) return;
+  let t; try { t = await api('/api/tasks/' + cur); } catch (e) { $('view').innerHTML = `<p class="err">${esc(e.message)}</p>`; clearInterval(poll); return; }
+  const live = t.status === 'queued' || t.status === 'running';
+  const c = t.control || {};
+  const log = (t.log || []).map(l => esc(l.msg)).join('\n');
+  const atBottom = (() => { const el = document.querySelector('.log'); return !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 20; })();
+  $('view').innerHTML = `
+    <div class="row" style="margin-top:0"><span class="status ${esc(t.status)}">${esc(t.status)}</span>
+      <span class="muted">step ${t.step || 0} of ${t.max_steps}</span>
+      ${live ? '<button id="stop" class="danger" style="margin-left:auto">Stop</button>' : ''}</div>
+    <div style="margin-top:8px">${esc(t.task)}</div>
+    ${c.state === 'paused' ? `<div class="alert">The agent is paused${c.reason ? ': ' + esc(c.reason) : ''}. Finish it in the Chrome window, then <button id="resume">Resume</button></div>` : ''}
+    ${c.state === 'solving' ? `<div class="alert">Waiting while a ${esc(c.vendor || 'CAPTCHA')} is solved.</div>` : ''}
+    ${t.result ? `<div class="result">${esc(t.result)}</div>` : ''}
+    ${t.error ? `<div class="err">${esc(t.error)}</div>` : ''}
+    ${(t.outputs || []).length ? `<div class="files"><h2 style="margin-top:12px">Files the agent made</h2>` + t.outputs.map(f =>
+      `<div><a href="/api/tasks/${esc(t.id)}/files/${encodeURIComponent(f.name)}" download="${esc(f.name.split('/').pop())}">${esc(f.name)}</a> <span class="muted">${Math.ceil(f.size / 1024)} KB</span></div>`).join('') + '</div>' : ''}
+    <div class="log">${log || '<span class="muted">Waiting for the first step…</span>'}</div>`;
+  const el = document.querySelector('.log'); if (atBottom) el.scrollTop = el.scrollHeight;
+  if ($('stop')) $('stop').onclick = async () => { $('stop').disabled = true; try { await api('/api/tasks/' + t.id + '/stop', {method: 'POST'}); } catch (e) { alert(e.message); } };
+  if ($('resume')) $('resume').onclick = async () => { try { await api('/api/tasks/' + t.id + '/control', {method: 'POST', body: JSON.stringify({action: 'resume'})}); } catch (e) { alert(e.message); } };
+  if (!live) { clearInterval(poll); history(); }
+  document.querySelectorAll('#hist div').forEach(d => d.classList.toggle('sel', d.dataset.id === cur));
+}
+async function history() {
+  try {
+    const ts = (await api('/api/tasks')).filter(t => t.browser === 'desktop');
+    $('hist').innerHTML = ts.length ? ts.slice(0, 30).map(t => `<div data-id="${esc(t.id)}" title="${esc(t.task)}"><span class="status ${esc(t.status)}">●</span> ${esc(t.task)}</div>`).join('') : 'No tasks yet.';
+    document.querySelectorAll('#hist div').forEach(d => { d.onclick = () => show(d.dataset.id); d.classList.toggle('sel', d.dataset.id === cur); });
+  } catch (e) {}
+}
+status(); history(); setInterval(status, 3000); setInterval(history, 10000);
+</script></body></html>

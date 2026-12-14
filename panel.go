@@ -1,0 +1,162 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed panel.html
+var panelHTML []byte
+
+// State is what the panel shows about the launcher itself.
+type State struct {
+	mu        sync.Mutex
+	Connected bool   `json:"connected"`
+	Browser   bool   `json:"browser"`
+	Server    string `json:"server"`
+	Paired    bool   `json:"paired"` // true: a launcher token; false: an API key
+	Message   string `json:"message,omitempty"`
+}
+
+func (s *State) set(f func(*State)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f(s)
+}
+
+func (s *State) json() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, _ := json.Marshal(s)
+	return b
+}
+
+const panelCookie = "arbit_panel"
+
+// Panel is the control page on 127.0.0.1. Any website the user visits can send requests to 127.0.0.1, so every
+// request must carry a per-run secret cookie (set once from the URL the launcher opens, HttpOnly, SameSite=Strict)
+// and the exact Host 127.0.0.1:<port> (defeats DNS rebinding). Writes also need the X-Arbit-Panel header, which a
+// cross-site page cannot send without a CORS preflight this server never answers. The API key or launcher token
+// stays in this process: the page talks to /api/... here and the proxy adds Authorization.
+type Panel struct {
+	Port   int
+	secret string
+	proxy  *httputil.ReverseProxy
+	state  *State
+}
+
+func NewPanel(server, authSecret string, st *State) (*Panel, error) {
+	base, err := httpBase(server)
+	if err != nil {
+		return nil, err
+	}
+	target, _ := url.Parse(base)
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	p := &Panel{secret: hex.EncodeToString(b), state: st}
+	p.proxy = &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = target.Host
+			r.Out.Header.Del("Cookie")
+			r.Out.Header.Del("Origin")
+			r.Out.Header.Del("Referer")
+			r.Out.Header.Del("X-Arbit-Panel")
+			if authSecret != "" {
+				r.Out.Header.Set("Authorization", "Bearer "+authSecret)
+			}
+		},
+		FlushInterval: 100 * time.Millisecond,
+	}
+	return p, nil
+}
+
+// apiAllowed is what the page may reach on the server: the task and session endpoints (the same ones a launcher
+// token may use).
+func apiAllowed(path string) bool {
+	return !strings.Contains(path, "..") && (path == "/api/tasks" || strings.HasPrefix(path, "/api/tasks/") ||
+		path == "/api/sessions" || strings.HasPrefix(path, "/api/sessions/"))
+}
+
+func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Host != fmt.Sprintf("127.0.0.1:%d", p.Port) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == "/open" { // the launcher opens /open?k=<secret>: set the cookie, then show the page
+		if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("k")), []byte(p.secret)) != 1 {
+			http.Error(w, "This link is old. Use the one the launcher printed.", http.StatusForbidden)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: panelCookie, Value: p.secret, Path: "/", HttpOnly: true,
+			SameSite: http.SameSiteStrictMode})
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	c, err := r.Cookie(panelCookie)
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(p.secret)) != 1 {
+		http.Error(w, "Open the panel from the link the launcher printed.", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodGet && r.Header.Get("X-Arbit-Panel") != "1" {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	switch {
+	case r.URL.Path == "/":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:")
+		_, _ = w.Write(panelHTML)
+	case r.URL.Path == "/local/status":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(p.state.json())
+	case apiAllowed(r.URL.Path):
+		p.proxy.ServeHTTP(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// Start listens on 127.0.0.1 (preferred port first, so a bookmark keeps working) and returns the link to open.
+func (p *Panel) Start(preferred int) (string, error) {
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferred))
+	if err != nil {
+		if l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return "", err
+		}
+	}
+	p.Port = l.Addr().(*net.TCPAddr).Port
+	srv := &http.Server{Handler: p, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(l) }()
+	return fmt.Sprintf("http://127.0.0.1:%d/open?k=%s", p.Port, p.secret), nil
+}
+
+// openURL opens a link in the user's default browser (not the agent's Chrome, which the agent controls).
+func openURL(u string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
+	case "darwin":
+		return exec.Command("open", u).Start()
+	default:
+		return exec.Command("xdg-open", u).Start()
+	}
+}
