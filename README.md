@@ -2,6 +2,8 @@
 
 Download the latest build for your OS from the [Releases](../../releases/latest) page.
 
+Visit [agent.arbitapi.com](agent.arbitapi.com) to get your agent pairing code and to learn more.
+
 Lets the Arbit browser agent drive Chrome on your own computer (your IP, your screen). It opens a **separate Chrome
 profile** (never your main one), listens for DevTools on `127.0.0.1` only, and dials out to the server over one
 websocket, so no inbound port or firewall change is needed.
