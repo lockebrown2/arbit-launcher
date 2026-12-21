@@ -25,7 +25,8 @@
   .err { color:var(--bad); margin-top:10px; white-space:pre-wrap; } .alert { margin-top:10px; padding:10px; border:1px solid #7a5a12; background:#231b08; border-radius:8px; }
   a { color:var(--acc); } .muted { color:var(--muted); font-size:12.5px; } .files { margin-top:6px; }
 </style></head><body>
-<header><h1>Arbit on this computer</h1><span id="conn" class="pill">…</span><span id="brw" class="pill">…</span><span id="srv" class="muted" style="margin-left:auto"></span></header>
+<header><h1>Arbit on this computer</h1><span id="conn" class="pill">…</span><span id="brw" class="pill">…</span><span id="srv" class="muted" style="margin-left:auto"></span><label class="muted" title="Start the launcher when you sign in to this computer"><input id="auto" type="checkbox"> Start at login</label></header>
+<div id="suggest" class="alert" style="display:none;margin:12px 18px 0">Start Arbit automatically when you sign in, so your computer is always ready for tasks? It runs quietly in the background and you can turn it off here any time. <button id="autoyes">Start at login</button> <button id="autono" class="ghost">Not now</button></div>
 <main>
   <section>
     <div class="card">
@@ -57,6 +58,7 @@ async function status() {
     $('brw').textContent = s.browser ? 'browser open' : 'browser closed'; $('brw').className = 'pill ' + (s.browser ? 'on' : 'off');
     $('srv').textContent = s.server + (s.message ? ' · ' + s.message : '');
     $('run').disabled = !s.connected || !s.browser;
+    $('auto').checked = !!s.autostart; $('suggest').style.display = s.asked ? 'none' : '';
   } catch (e) { $('conn').textContent = 'launcher stopped'; $('conn').className = 'pill off'; $('run').disabled = true; }
 }
 const asDataUrl = f => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => bad(r.error); r.readAsDataURL(f); });
@@ -77,6 +79,14 @@ $('run').onclick = async () => {
     if (/session has ended/.test(e.message)) session = null;
   } finally { sessUI(); status(); }
 };
+async function setAuto(on) {
+  try { await api('/local/autostart', {method: 'POST', body: JSON.stringify({enabled: on})}); }
+  catch (e) { alert(e.message); }
+  status();
+}
+$('auto').onchange = () => setAuto($('auto').checked);
+$('autoyes').onclick = () => setAuto(true);
+$('autono').onclick = () => setAuto(false);
 $('task').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) $('run').click(); };
 function sessUI() {
   $('sess').textContent = session ? 'Session ' + session.slice(0, 6) + ' open' : '';

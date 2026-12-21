@@ -53,3 +53,22 @@ The panel listens on 127.0.0.1 only. Each run makes a new secret; the printed li
 cookie, and every request needs that cookie and the exact `Host: 127.0.0.1:<port>` (so other websites and DNS rebinding
 cannot use it). Writes also need an `X-Arbit-Panel` header. The key or token never reaches the page: the panel proxies
 only `/api/tasks*` and `/api/sessions*` to the server and adds `Authorization` itself.
+
+## Start at login and the tray icon
+
+Start at login is **off by default**. The first time you open the panel it suggests turning it on ("Start at login" /
+"Not now"); you can change it any time with the checkbox in the panel header (or the tray menu on Windows). Turning it
+on adds one per-user entry that runs `arbit-launcher --background`, no admin rights needed:
+
+| OS | Entry |
+|---|---|
+| Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `ArbitLauncher` |
+| macOS | `~/Library/LaunchAgents/com.arbit.launcher.plist` |
+| Linux | `~/.config/autostart/arbit-launcher.desktop` |
+
+The entry points at the binary where it is now, so put it somewhere permanent first (not Downloads), and turn the
+option off and on again if you move it. `--background` hides the console window, does not open the panel, starts
+Chrome minimized and writes the log to `launcher.log` in the config folder.
+
+On **Windows** a tray icon (notification area) offers Open panel, the connection status, Start at login and Quit. On
+macOS and Linux there is no tray icon yet; use the panel.

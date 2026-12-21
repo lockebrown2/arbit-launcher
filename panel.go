@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -29,6 +30,8 @@ type State struct {
 	Server    string `json:"server"`
 	Paired    bool   `json:"paired"` // true: a launcher token; false: an API key
 	Message   string `json:"message,omitempty"`
+	Autostart bool   `json:"autostart"` // start at login is on
+	Asked     bool   `json:"asked"`     // the user has answered the start-at-login suggestion
 }
 
 func (s *State) set(f func(*State)) {
@@ -56,6 +59,8 @@ type Panel struct {
 	secret string
 	proxy  *httputil.ReverseProxy
 	state  *State
+	// SetAutostart turns start at login on or off and remembers the answer.
+	SetAutostart func(on bool) error
 }
 
 func NewPanel(server, authSecret string, st *State) (*Panel, error) {
@@ -126,6 +131,23 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:")
 		_, _ = w.Write(panelHTML)
 	case r.URL.Path == "/local/status":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(p.state.json())
+	case r.URL.Path == "/local/autostart" && r.Method == http.MethodPost:
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&in); err != nil || p.SetAutostart == nil {
+			http.Error(w, `{"detail":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		if err := p.SetAutostart(in.Enabled); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			b, _ := json.Marshal(map[string]string{"detail": "Could not change start at login: " + err.Error()})
+			_, _ = w.Write(b)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(p.state.json())
 	case apiAllowed(r.URL.Path):

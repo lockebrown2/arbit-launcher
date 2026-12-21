@@ -70,14 +70,17 @@ type Browser struct {
 }
 
 // chromeArgs is the whole command line. The profile is a separate directory, never the user's own.
+// chromeExtraArgs is added to the command line (--background adds --start-minimized).
+var chromeExtraArgs []string
+
 func chromeArgs(port int, profile string) []string {
-	return []string{
+	return append([]string{
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--remote-debugging-address=127.0.0.1",
 		"--user-data-dir=" + profile,
 		"--no-first-run",
 		"--no-default-browser-check",
-	}
+	}, chromeExtraArgs...)
 }
 
 func startChrome(path, profile string, port int) (*Browser, error) {

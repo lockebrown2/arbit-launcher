@@ -30,6 +30,7 @@ type config struct {
 	Key    string `json:"key,omitempty"`
 	Token  string `json:"token,omitempty"` // from pairing; opens the relay only, not an API key
 	Server string `json:"server,omitempty"`
+	Asked  bool   `json:"autostart_asked,omitempty"` // the start-at-login suggestion was answered (yes or no)
 }
 
 func configDir() (string, error) {
@@ -138,8 +139,14 @@ func relayURL(server string) (string, error) {
 	return u.String(), nil
 }
 
+// logOut and errOut are the terminal, or a log file in --background mode (no console to read).
+var (
+	logOut io.Writer = os.Stdout
+	errOut io.Writer = os.Stderr
+)
+
 func logf(format string, a ...any) {
-	fmt.Printf("%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+	fmt.Fprintf(logOut, "%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
 }
 
 func main() {
@@ -150,6 +157,7 @@ func main() {
 	pairCode := flag.String("pair", "", "pairing code shown on the Arbit web page (saved as a token; no API key needed)")
 	noPanel := flag.Bool("no-panel", false, "do not serve the control panel on 127.0.0.1")
 	noOpen := flag.Bool("no-open", false, "do not open the control panel in your browser at start")
+	background := flag.Bool("background", false, "run quietly (used by start at login): no console window, no panel opened, Chrome minimized, log to a file")
 	forget := flag.Bool("forget", false, "delete the saved key or pairing and exit")
 	flag.Parse()
 
@@ -163,6 +171,14 @@ func main() {
 		return
 	}
 	cfg := loadConfig(dir)
+	if *background {
+		hideConsole()
+		if f, err := os.OpenFile(filepath.Join(dir, "launcher.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+			logOut, errOut = f, f
+		}
+		chromeExtraArgs = []string{"--start-minimized"}
+		*noOpen = true
+	}
 	if *key != "" {
 		cfg.Key = strings.TrimSpace(*key)
 		if err := saveConfig(dir, cfg); err != nil {
@@ -227,13 +243,30 @@ func main() {
 		fatal("%v", err)
 	}
 	logf("browser open (separate profile: %s)", prof)
-	state.set(func(s *State) { s.Browser, s.Server, s.Paired = true, cfg.Server, cfg.Token != "" })
+	on := autostartEnabled()
+	state.set(func(s *State) {
+		s.Browser, s.Server, s.Paired, s.Autostart, s.Asked = true, cfg.Server, cfg.Token != "", on, cfg.Asked || on
+	})
+	var link string
+	var cfgMu sync.Mutex
+	setAuto := func(on bool) error {
+		cfgMu.Lock()
+		defer cfgMu.Unlock()
+		if err := setAutostart(on); err != nil {
+			return err
+		}
+		cfg.Asked = true
+		_ = saveConfig(dir, cfg)
+		state.set(func(s *State) { s.Autostart, s.Asked = on, true })
+		return nil
+	}
 	if !*noPanel {
 		p, err := NewPanel(cfg.Server, secret, state)
 		if err != nil {
 			fatal("control panel: %v", err)
 		}
-		link, err := p.Start(47821)
+		p.SetAutostart = setAuto
+		link, err = p.Start(47821)
 		if err != nil {
 			fatal("control panel: %v", err)
 		}
@@ -255,6 +288,8 @@ func main() {
 		}
 	}()
 
+	go runTray(ctx, stop, link, setAuto)
+
 	err = runTunnel(ctx, endpoint, secret, br)
 	logf("closing the browser")
 	br.Close()
@@ -264,7 +299,7 @@ func main() {
 }
 
 func fatal(format string, a ...any) {
-	fmt.Fprintf(os.Stderr, "arbit-launcher: "+format+"\n", a...)
+	fmt.Fprintf(errOut, "arbit-launcher: "+format+"\n", a...)
 	os.Exit(1)
 }
 
