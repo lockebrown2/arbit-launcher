@@ -157,6 +157,7 @@ func main() {
 	pairCode := flag.String("pair", "", "pairing code shown on the Arbit web page (saved as a token; no API key needed)")
 	noPanel := flag.Bool("no-panel", false, "do not serve the control panel on 127.0.0.1")
 	noOpen := flag.Bool("no-open", false, "do not open the control panel in your browser at start")
+	noSide := flag.Bool("no-side-panel", false, "do not put the control panel in the agent Chrome's side panel (open it in your normal browser)")
 	background := flag.Bool("background", false, "run quietly (used by start at login): no console window, no panel opened, Chrome minimized, log to a file")
 	forget := flag.Bool("forget", false, "delete the saved key or pairing and exit")
 	flag.Parse()
@@ -271,7 +272,16 @@ func main() {
 			fatal("control panel: %v", err)
 		}
 		logf("control panel: %s", link)
-		if !*noOpen {
+		inSide := false
+		if !*noSide {
+			if err := sidePanel(br, filepath.Join(dir, "extension"), p); err != nil {
+				logf("side panel not available (%v); using the browser tab instead", err)
+			} else {
+				inSide = true
+				logf("control panel open in the Chrome side panel (reopen it with the Arbit toolbar button or Alt+Shift+A)")
+			}
+		}
+		if !*noOpen && !inSide {
 			_ = openURL(link)
 		}
 	}

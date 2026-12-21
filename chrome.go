@@ -67,6 +67,8 @@ type Browser struct {
 	Cmd  *exec.Cmd
 	Port int
 	Done chan struct{} // closed when Chrome exits
+	CDP  *pipeCDP      // the launcher's own DevTools pipe (installs the side panel); nil if Chrome has none
+	pipe []*os.File    // kept open for Chrome's lifetime
 }
 
 // chromeArgs is the whole command line. The profile is a separate directory, never the user's own.
@@ -80,6 +82,7 @@ func chromeArgs(port int, profile string) []string {
 		"--user-data-dir=" + profile,
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--enable-unsafe-extension-debugging", // lets the launcher's pipe install the side panel extension
 	}, chromeExtraArgs...)
 }
 
@@ -95,10 +98,18 @@ func startChrome(path, profile string, port int) (*Browser, error) {
 		port = p
 	}
 	cmd := exec.Command(path, chromeArgs(port, profile)...)
+	toChrome, fromChrome, childEnds, perr := attachPipe(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	b := &Browser{Cmd: cmd, Port: port, Done: make(chan struct{})}
+	if perr == nil {
+		for _, f := range childEnds {
+			f.Close() // Chrome has its copies
+		}
+		b.pipe = []*os.File{toChrome, fromChrome}
+		b.CDP = newPipeCDP(toChrome, fromChrome)
+	}
 	go func() { _ = cmd.Wait(); close(b.Done) }()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {

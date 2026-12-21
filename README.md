@@ -12,15 +12,19 @@ websocket, so no inbound port or firewall change is needed.
    never leaves the browser. The token is saved in the OS config folder (mode 0600) and can be revoked with
    `DELETE /api/pair`. Pairing needs the server's database; without it, use `./arbit-launcher --key <key>` (the first
    run also accepts a pasted key).
-3. The launcher opens its **control panel** in your normal browser (`http://127.0.0.1:47821`, link also printed in
-   the terminal): type a task, attach files, watch the steps, Stop, Resume after a CAPTCHA pause, download the files
-   the agent made. The agent works in the separate Chrome window; you can click in it any time. You can still start
-   desktop tasks from the Arbit web UI (**Browser: My computer**) too; both show the same history. The terminal shows `connected`, `browser open`
-   and `task running: <task text>` for each task.
+3. The launcher opens its **control panel** in the side panel of the Arbit Chrome window, next to the page the agent
+   works on: type a task, attach files, watch the steps, Stop, Resume after a CAPTCHA pause, download the files the
+   agent made. You can click in the page any time. If you close the side panel, reopen it with the Arbit button in the
+   toolbar (under the puzzle icon; pin it to keep it visible) or Alt+Shift+A. The same panel is also at
+   `http://127.0.0.1:47821` (link printed in the terminal) for your normal browser; the launcher opens it there
+   instead when the side panel cannot be installed (Chrome older than about 126, or `--no-side-panel`). You can still
+   start desktop tasks from the Arbit web UI (**Browser: My computer**) too; both show the same history. The terminal
+   shows `connected`, `browser open` and `task running: <task text>` for each task.
 4. Ctrl+C closes Chrome and the tunnel. Closing the Chrome window ends the launcher.
 
 Flags: `--pair`, `--key`, `--server` (default `https://agent.arbitapi.com`; `ws://localhost:8080` for a local server),
-`--chrome <path>`, `--profile <dir>`, `--forget` (delete the saved key), `--no-open` (don't open the panel), `--no-panel` (no panel).
+`--chrome <path>`, `--profile <dir>`, `--forget` (delete the saved key), `--no-open` (don't open the panel), `--no-panel` (no panel), `--no-side-panel` (panel in your normal browser, not in
+Chrome's side panel).
 Chrome, Edge or Chromium is found automatically (standard install folders; `PATH` on Linux).
 
 Config and profile live in: Windows `%AppData%\arbit-launcher`, macOS `~/Library/Application Support/arbit-launcher`,
@@ -51,7 +55,13 @@ is refused. CDP traffic and the key are never logged.
 
 The panel listens on 127.0.0.1 only. Each run makes a new secret; the printed link sets it as an HttpOnly, SameSite=Strict
 cookie, and every request needs that cookie and the exact `Host: 127.0.0.1:<port>` (so other websites and DNS rebinding
-cannot use it). Writes also need an `X-Arbit-Panel` header. The key or token never reaches the page: the panel proxies
+cannot use it). Writes also need an `X-Arbit-Panel` header.
+The side panel is a small extension the launcher writes to `extension/` in the config folder each run; its
+`config.js` (mode 0600) holds the panel address and this run's secret, which it sends as an `X-Arbit-Panel-Key`
+header instead of the cookie. Google Chrome ignores `--load-extension` since version 137, so the launcher installs
+it with `Extensions.loadUnpacked` over a private DevTools pipe (`--remote-debugging-pipe`,
+`--enable-unsafe-extension-debugging`) that only the launcher holds. The relay hides `chrome-extension://` pages
+from `/json/list`, so the agent and the live view never treat the panel as a tab. The key or token never reaches the page: the panel proxies
 only `/api/tasks*` and `/api/sessions*` to the server and adds `Authorization` itself.
 
 ## Start at login and the tray icon
