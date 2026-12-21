@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Arbit",
+  "description": "The Arbit launcher's control panel, in Chrome's side panel.",
+  "version": "1.0",
+  "action": {"default_title": "Arbit control panel"},
+  "side_panel": {"default_path": "panel.html"},
+  "permissions": ["sidePanel"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {"service_worker": "sw.js"},
+  "commands": {"_execute_action": {"suggested_key": {"default": "Alt+Shift+A"}, "description": "Open the Arbit panel"}}
+}

@@ -119,9 +119,36 @@ func (m *Mux) doHTTP(f Frame) {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if p := strings.SplitN(f.Path, "?", 2)[0]; p == "/json" || p == "/json/list" {
+		body = hideExtensionPages(body)
+	}
 	reply.Status = resp.StatusCode
 	reply.Data = string(body)
 	_ = m.Send(reply)
+}
+
+// hideExtensionPages drops chrome-extension:// pages (the launcher's own side panel) from a /json/list reply, so the
+// agent and the live view never pick the control panel as a tab to work in or show.
+func hideExtensionPages(body []byte) []byte {
+	var list []map[string]any
+	if json.Unmarshal(body, &list) != nil {
+		return body
+	}
+	kept := list[:0]
+	for _, t := range list {
+		if u, _ := t["url"].(string); strings.HasPrefix(u, "chrome-extension://") {
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if len(kept) == len(list) {
+		return body
+	}
+	out, err := json.Marshal(kept)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func (m *Mux) doOpen(f Frame) {

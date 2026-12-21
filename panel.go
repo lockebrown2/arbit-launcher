@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -21,6 +22,9 @@ import (
 //go:embed panel.html
 var panelHTML []byte
 
+//go:embed panel.js
+var panelJS []byte
+
 // State is what the panel shows about the launcher itself.
 type State struct {
 	mu        sync.Mutex
@@ -29,6 +33,8 @@ type State struct {
 	Server    string `json:"server"`
 	Paired    bool   `json:"paired"` // true: a launcher token; false: an API key
 	Message   string `json:"message,omitempty"`
+	Autostart bool   `json:"autostart"` // start at login is on
+	Asked     bool   `json:"asked"`     // the user has answered the start-at-login suggestion
 }
 
 func (s *State) set(f func(*State)) {
@@ -56,6 +62,8 @@ type Panel struct {
 	secret string
 	proxy  *httputil.ReverseProxy
 	state  *State
+	// SetAutostart turns start at login on or off and remembers the answer.
+	SetAutostart func(on bool) error
 }
 
 func NewPanel(server, authSecret string, st *State) (*Panel, error) {
@@ -77,6 +85,7 @@ func NewPanel(server, authSecret string, st *State) (*Panel, error) {
 			r.Out.Header.Del("Origin")
 			r.Out.Header.Del("Referer")
 			r.Out.Header.Del("X-Arbit-Panel")
+			r.Out.Header.Del("X-Arbit-Panel-Key")
 			if authSecret != "" {
 				r.Out.Header.Set("Authorization", "Bearer "+authSecret)
 			}
@@ -111,8 +120,7 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	c, err := r.Cookie(panelCookie)
-	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(p.secret)) != 1 {
+	if !p.authorized(r) {
 		http.Error(w, "Open the panel from the link the launcher printed.", http.StatusForbidden)
 		return
 	}
@@ -123,9 +131,32 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:")
 		_, _ = w.Write(panelHTML)
+	case r.URL.Path == "/panel.js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(panelJS)
+	case r.URL.Path == "/config.js": // the side panel's copy carries its address and key; in a tab, cookies do
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write([]byte("window.ARBIT = {};\n"))
 	case r.URL.Path == "/local/status":
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(p.state.json())
+	case r.URL.Path == "/local/autostart" && r.Method == http.MethodPost:
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&in); err != nil || p.SetAutostart == nil {
+			http.Error(w, `{"detail":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		if err := p.SetAutostart(in.Enabled); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			b, _ := json.Marshal(map[string]string{"detail": "Could not change start at login: " + err.Error()})
+			_, _ = w.Write(b)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(p.state.json())
 	case apiAllowed(r.URL.Path):
@@ -134,6 +165,19 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
+// authorized: the cookie set by /open (a normal tab), or the X-Arbit-Panel-Key header (the Chrome side panel, an
+// extension page whose config.js the launcher writes each run with this secret).
+func (p *Panel) authorized(r *http.Request) bool {
+	if k := r.Header.Get("X-Arbit-Panel-Key"); k != "" {
+		return subtle.ConstantTimeCompare([]byte(k), []byte(p.secret)) == 1
+	}
+	c, err := r.Cookie(panelCookie)
+	return err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(p.secret)) == 1
+}
+
+// Secret is the per-run key the side panel sends.
+func (p *Panel) Secret() string { return p.secret }
 
 // Start listens on 127.0.0.1 (preferred port first, so a bookmark keeps working) and returns the link to open.
 func (p *Panel) Start(preferred int) (string, error) {
