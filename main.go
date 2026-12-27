@@ -154,7 +154,7 @@ func main() {
 	key := flag.String("key", "", "your Arbit agent API key (saved for next time)")
 	server := flag.String("server", "", "Arbit server (default "+defaultServer+")")
 	chrome := flag.String("chrome", "", "path to Chrome, Edge or Chromium (default: find one)")
-	profile := flag.String("profile", "", "profile folder (default: arbit-agent-profile in the config folder)")
+	profile := flag.String("profile", "", "profile folder (default: ~/.arbit/chrome-profile)")
 	pairCode := flag.String("pair", "", "pairing code shown on the Arbit web page (saved as a token; no API key needed)")
 	dedicated := flag.Bool("dedicated", false, "always start the separate Chrome profile, even when your own Chrome has remote debugging on")
 	noPanel := flag.Bool("no-panel", false, "do not serve the control panel on 127.0.0.1")
@@ -234,7 +234,7 @@ func main() {
 	var br *Browser
 	mode := "attached"
 	if !*dedicated && *profile == "" {
-		br = attachExisting()
+		br = attachExisting(debugPort, userDataDirs())
 	}
 	if br == nil {
 		mode = "dedicated"
@@ -308,24 +308,6 @@ func main() {
 	}
 }
 
-// attachExisting connects to the Chrome the user already has open, or returns nil when there is none to use.
-func attachExisting() *Browser {
-	ep, ok := findEndpoint(debugPort, chromeUserData())
-	if !ok {
-		return nil
-	}
-	if ep.Asks {
-		logf("found your Chrome: click Allow in it (\"Allow remote debugging?\") to let Arbit use it")
-	}
-	br, err := attachChrome(ep)
-	if err != nil {
-		logf("could not attach to your Chrome (%v); opening a separate profile instead", err)
-		return nil
-	}
-	logf("attached to existing Chrome (your own window and logins)")
-	return br
-}
-
 // startDedicated starts Chrome with the launcher's separate profile.
 func startDedicated(path, prof, dir string) *Browser {
 	var err error
@@ -335,7 +317,15 @@ func startDedicated(path, prof, dir string) *Browser {
 		}
 	}
 	if prof == "" {
-		prof = filepath.Join(dir, "arbit-agent-profile")
+		home, err := os.UserHomeDir()
+		if err != nil {
+			fatal("no home folder: %v", err)
+		}
+		prof = defaultProfile(home, filepath.Join(dir, "arbit-agent-profile"))
+	}
+	if br := reuseChrome(prof); br != nil {
+		logf("using the Arbit Chrome that was still open (dedicated profile: %s)", prof)
+		return br
 	}
 	br, err := startChrome(path, prof, 0)
 	if err != nil {
@@ -344,11 +334,6 @@ func startDedicated(path, prof, dir string) *Browser {
 	logf("browser open (dedicated profile: %s)", prof)
 	if !isGoogleChrome(path) {
 		logf("note: %s is not Google Chrome; Google sign-in may say \"This browser or app may not be secure\". Install Google Chrome for Google accounts.", path)
-	}
-	if br.CDP != nil {
-		if err := hideAutomation(br.CDP); err != nil {
-			logf("could not hide automation from pages: %v", err)
-		}
 	}
 	return br
 }

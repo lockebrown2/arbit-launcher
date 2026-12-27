@@ -3,9 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,36 +77,97 @@ func freePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
-// Browser is the Chrome the agent works in: one the launcher started (Cmd, Port, pipe), or the user's own, already
-// running, that it attached to (Attached, Shared, ws).
+// Browser is the Chrome the agent works in: one with the launcher's own profile (Port, and Cmd if this run started it),
+// or the user's own, already running, that it attached to (Attached, Shared).
 type Browser struct {
 	Cmd  *exec.Cmd
 	Port int
-	Done chan struct{} // closed when Chrome exits or drops the connection
-	CDP  *cdpClient    // the launcher's own DevTools connection (installs the side panel); nil if Chrome has none
-	pipe []*os.File    // kept open for Chrome's lifetime
+	Done chan struct{}   // closed when Chrome exits or drops the connection
+	CDP  *cdpClient      // the launcher's own DevTools connection (installs the side panel); nil if it has none
+	ws   *websocket.Conn // carries CDP
 
 	Attached bool
 	Shared   *sharedChrome // carries the server's connections
-	ws       *websocket.Conn
-	extID    string // the side panel extension
+	extID    string        // the side panel extension
 }
 
-// chromeArgs is the whole command line. The profile is a separate directory, never the user's own.
 // chromeExtraArgs is added to the command line (--background adds --start-minimized).
 var chromeExtraArgs []string
 
+// chromeArgs is the whole command line. The profile is a separate directory, never the user's own.
+//
+// Keep it this short. --enable-automation, --remote-debugging-pipe and --remote-debugging-port=0 each make
+// navigator.webdriver true, and Google's sign-in refuses such a browser; a port that is not 0 does not.
+// --disable-blink-features=AutomationControlled puts a warning bar in the window.
 func chromeArgs(port int, profile string) []string {
 	return append([]string{
 		fmt.Sprintf("--remote-debugging-port=%d", port),
-		"--remote-debugging-address=127.0.0.1",
 		"--user-data-dir=" + profile,
 		"--no-first-run",
 		"--no-default-browser-check",
-		"--enable-unsafe-extension-debugging", // lets the launcher's pipe install the side panel extension
-		// Never --disable-blink-features=AutomationControlled ("You are using an unsupported command-line flag" bar) or
-		// --enable-automation ("controlled by automated test software" bar): hideAutomation covers navigator.webdriver.
 	}, chromeExtraArgs...)
+}
+
+// defaultProfile is ~/.arbit/chrome-profile. The profile of launchers up to v0.4.0 (old) moves there once, with its
+// logins; while it cannot be moved, for one because a Chrome has it open, it is used where it is.
+func defaultProfile(home, old string) string {
+	p := filepath.Join(home, ".arbit", "chrome-profile")
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	if _, err := os.Stat(old); err != nil {
+		return p
+	}
+	if _, err := os.Lstat(filepath.Join(old, "SingletonLock")); err == nil { // macOS and Linux: open in Chrome
+		return old
+	}
+	if os.MkdirAll(filepath.Dir(p), 0o700) != nil || os.Rename(old, p) != nil {
+		return old
+	}
+	return p
+}
+
+// launchedFile in the profile holds the address of the Chrome the launcher started, in DevToolsActivePort's format
+// (Chrome writes that file itself only for port 0).
+const launchedFile = "ArbitDevToolsPort"
+
+// reuseChrome connects to a Chrome that an earlier launcher started with this profile and left running (it was killed,
+// or its console window closed). A second Chrome on the same profile would only open a window in that one.
+func reuseChrome(profile string) *Browser {
+	raw, err := os.ReadFile(filepath.Join(profile, launchedFile))
+	if err != nil {
+		return nil
+	}
+	port, path, err := parseActivePort(raw)
+	if err != nil {
+		return nil
+	}
+	v, err := discover(port)
+	if err != nil || v.WS != fmt.Sprintf("ws://127.0.0.1:%d%s", port, path) { // it quit; the id in path is per run
+		return nil
+	}
+	b := &Browser{Port: port, Done: make(chan struct{})}
+	if b.connect(v.WS, func() { close(b.Done) }) != nil {
+		return nil
+	}
+	return b
+}
+
+// connect opens the launcher's own DevTools connection, to the browser only: it attaches to no page. closed is called
+// when it ends.
+func (b *Browser) connect(addr string, closed func()) error {
+	d := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+	ws, _, err := d.Dial(addr, nil)
+	if err != nil {
+		return err
+	}
+	b.ws = ws
+	b.CDP = newCDP(func(msg []byte) error { return ws.WriteMessage(websocket.TextMessage, msg) })
+	go func() {
+		readCDP(ws, b.CDP)
+		closed()
+	}()
+	return nil
 }
 
 func startChrome(path, profile string, port int) (*Browser, error) {
@@ -123,18 +182,10 @@ func startChrome(path, profile string, port int) (*Browser, error) {
 		port = p
 	}
 	cmd := exec.Command(path, chromeArgs(port, profile)...)
-	toChrome, fromChrome, childEnds, perr := attachPipe(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	b := &Browser{Cmd: cmd, Port: port, Done: make(chan struct{})}
-	if perr == nil {
-		for _, f := range childEnds {
-			f.Close() // Chrome has its copies
-		}
-		b.pipe = []*os.File{toChrome, fromChrome}
-		b.CDP = newPipeCDP(toChrome, fromChrome)
-	}
 	go func() { _ = cmd.Wait(); close(b.Done) }()
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -143,12 +194,13 @@ func startChrome(path, profile string, port int) (*Browser, error) {
 			return nil, errors.New("Chrome exited at start-up (is the Arbit profile already open in another Chrome window?)")
 		default:
 		}
-		if resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port)); err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				return b, nil
+		if v, err := discover(port); err == nil {
+			if err := b.connect(v.WS, func() {}); err != nil {
+				logf("no DevTools connection of the launcher's own: %v", err)
 			}
+			path := strings.TrimPrefix(v.WS, fmt.Sprintf("ws://127.0.0.1:%d", port))
+			_ = os.WriteFile(filepath.Join(profile, launchedFile), []byte(fmt.Sprintf("%d\n%s", port, path)), 0o600)
+			return b, nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -156,8 +208,8 @@ func startChrome(path, profile string, port int) (*Browser, error) {
 	return nil, errors.New("Chrome did not open its DevTools port in 30 seconds")
 }
 
-// Close stops Chrome (asks politely first where the OS has a way to). The user's own Chrome stays open: Close only
-// takes the side panel out of it and disconnects.
+// Close stops Chrome, politely first so that it saves its cookies. The user's own Chrome stays open: Close only takes
+// the side panel out of it and disconnects.
 func (b *Browser) Close() {
 	if b.Attached {
 		if b.extID != "" {
@@ -167,14 +219,19 @@ func (b *Browser) Close() {
 		<-b.Done
 		return
 	}
-	if b.Cmd.Process == nil {
-		return
+	if b.CDP != nil {
+		_ = b.CDP.call("Browser.close", map[string]any{}, nil)
+	} else {
+		interrupt(b.Cmd.Process)
 	}
-	interrupt(b.Cmd.Process)
 	select {
 	case <-b.Done:
 	case <-time.After(5 * time.Second):
-		_ = b.Cmd.Process.Kill()
+		if b.Cmd != nil {
+			_ = b.Cmd.Process.Kill()
+		} else {
+			b.ws.Close()
+		}
 		<-b.Done
 	}
 }

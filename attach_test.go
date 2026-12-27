@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -34,43 +35,144 @@ func versionServer(t *testing.T, browser, agent string) int {
 	return portOf(t, s)
 }
 
-func TestFindEndpoint(t *testing.T) {
+func writeActivePort(t *testing.T, s string) userDataDir {
+	t.Helper()
+	d := userDataDir{"Test Chrome", t.TempDir()}
+	if err := os.WriteFile(filepath.Join(d.Dir, activePortFile), []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func closedPort(t *testing.T) int {
+	s := httptest.NewServer(http.NotFoundHandler())
+	defer s.Close()
+	return portOf(t, s)
+}
+
+// activePortText is what the Chrome behind ws writes to DevToolsActivePort.
+func activePortText(t *testing.T, ws string) string {
+	u, err := url.Parse(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Port() + "\n" + u.Path
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	var b bytes.Buffer
+	old := logOut
+	logOut = &b
+	t.Cleanup(func() { logOut = old })
+	return &b
+}
+
+func TestParseActivePort(t *testing.T) {
+	for _, s := range []string{"51234\n/devtools/browser/a-b", "51234\n/devtools/browser/a-b\n", "51234\r\n/devtools/browser/a-b\r\n"} {
+		if port, path, err := parseActivePort([]byte(s)); err != nil || port != 51234 || path != "/devtools/browser/a-b" {
+			t.Errorf("%q: %d %q %v", s, port, path, err)
+		}
+	}
+	for _, s := range []string{"", "51234", "x\n/devtools/browser/a", "0\n/devtools/browser/a", "99999\n/devtools/browser/a", "80\n/elsewhere", "80\n@evil.test/devtools/browser/a"} {
+		if _, _, err := parseActivePort([]byte(s)); err == nil {
+			t.Errorf("accepted %q", s)
+		}
+	}
+}
+
+func TestActivePortEndpoint(t *testing.T) {
+	get := func(s string) (endpoint, error) {
+		return activePortEndpoint(filepath.Join(writeActivePort(t, s).Dir, activePortFile))
+	}
 	// chrome://inspect's server answers 404 on /json/version
 	toggled := httptest.NewServer(http.NotFoundHandler())
 	defer toggled.Close()
-	gone := httptest.NewServer(http.NotFoundHandler())
-	dead := portOf(t, gone)
-	gone.Close()
-
-	dir := t.TempDir()
-	file := func(s string) {
-		if err := os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte(s), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, ok := findEndpoint(dead, dir); ok {
-		t.Fatal("found a Chrome with neither a port nor a file")
-	}
-	file(fmt.Sprintf("%d\n/devtools/browser/xyz", portOf(t, toggled)))
 	want := fmt.Sprintf("ws://127.0.0.1:%d/devtools/browser/xyz", portOf(t, toggled))
-	if ep, ok := findEndpoint(portOf(t, toggled), dir); !ok || ep.WS != want || !ep.Asks {
-		t.Fatalf("from the file: %+v %v", ep, ok)
+	if ep, err := get(fmt.Sprintf("%d\n/devtools/browser/xyz", portOf(t, toggled))); err != nil || ep.WS != want || !ep.Asks {
+		t.Errorf("toggled on: %+v %v", ep, err)
 	}
 	port := versionServer(t, "Chrome/159.0.0.0", "Mozilla/5.0 Chrome/159.0.0.0")
-	if ep, ok := findEndpoint(port, dir); !ok || ep.Asks || ep.WS != fmt.Sprintf("ws://127.0.0.1:%d/devtools/browser/abc", port) {
-		t.Fatalf("the port comes first: %+v %v", ep, ok)
+	if ep, err := get(fmt.Sprintf("%d\n/devtools/browser/abc", port)); err != nil || ep.Asks {
+		t.Errorf("with a debugging port: %+v %v", ep, err)
 	}
-	for _, bad := range []string{fmt.Sprintf("%d\n/devtools/browser/xyz", dead), "", "x\n/devtools/browser/a", "99999\n/devtools/browser/a", "80\n/elsewhere"} {
-		file(bad)
-		if ep, ok := findEndpoint(dead, dir); ok {
-			t.Errorf("file %q gave %+v", bad, ep)
-		}
+	if ep, err := get(fmt.Sprintf("%d\n/devtools/browser/old", port)); err == nil {
+		t.Errorf("left-over file, port reused: %+v", ep)
+	}
+	if ep, err := get(fmt.Sprintf("%d\n/devtools/browser/xyz", closedPort(t))); err == nil {
+		t.Errorf("left-over file, Chrome closed: %+v", ep)
 	}
 	if _, err := versionEndpoint(versionServer(t, "Chrome/159.0.0.0", "Slack Chrome/159 Electron/30")); err == nil {
 		t.Error("attached to an Electron app")
 	}
 	if _, err := versionEndpoint(versionServer(t, "HeadlessChrome/159.0.0.0", "HeadlessChrome/159")); err == nil {
 		t.Error("attached to a headless Chrome")
+	}
+}
+
+func TestAttachExisting(t *testing.T) {
+	log := captureLog(t)
+	ws, _, _ := fakeUserChrome(t)
+	live := writeActivePort(t, activePortText(t, ws))
+	stale := writeActivePort(t, fmt.Sprintf("%d\n/devtools/browser/gone", closedPort(t)))
+	broken := httptest.NewServer(http.NotFoundHandler()) // answers 404 to the websocket too
+	defer broken.Close()
+	notChrome := writeActivePort(t, fmt.Sprintf("%d\n/devtools/browser/x", portOf(t, broken)))
+	other := versionServer(t, "Chrome/159.0.0.0", "Mozilla/5.0 Chrome/159.0.0.0")
+
+	// the file wins over another Chrome on the usual port, and dead candidates before it are passed over
+	br := attachExisting(other, []userDataDir{{"None", t.TempDir()}, stale, notChrome, live})
+	if br == nil {
+		t.Fatalf("did not attach:\n%s", log)
+	}
+	br.Close()
+	for _, want := range []string{"no Chrome there now", "bad handshake", "found Test Chrome at " + ws, "attached to existing Chrome (Chrome/159"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, log)
+		}
+	}
+
+	log.Reset()
+	if br := attachExisting(closedPort(t), []userDataDir{stale}); br != nil {
+		t.Fatal("attached to nothing")
+	}
+	if !strings.Contains(log.String(), "opening a separate profile instead") || !strings.Contains(log.String(), "chrome://inspect/#remote-debugging") {
+		t.Errorf("the fallback is not explained:\n%s", log)
+	}
+
+	// Cancel in Chrome is the answer: no other browser is asked
+	no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/json") {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer no.Close()
+	denied := writeActivePort(t, fmt.Sprintf("%d\n/devtools/browser/x", portOf(t, no)))
+	if br := attachExisting(closedPort(t), []userDataDir{denied, live}); br != nil {
+		t.Fatal("asked again after Cancel")
+	}
+}
+
+func TestUserDataDirs(t *testing.T) {
+	for goos, want := range map[string][]string{
+		"windows": {"Google/Chrome/User Data", "Google/Chrome Beta/User Data", "Google/Chrome SxS/User Data", "Chromium/User Data"},
+		"darwin":  {"Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium"},
+		"linux":   {"google-chrome", "google-chrome-beta", "google-chrome-canary", "chromium"},
+	} {
+		got := map[string]bool{}
+		dirs := userDataDirsIn(goos, "base")
+		for _, d := range dirs {
+			got[d.Dir] = true
+		}
+		for _, w := range want {
+			if !got[filepath.Join("base", filepath.FromSlash(w))] {
+				t.Errorf("%s: %s is not checked", goos, w)
+			}
+		}
+		if dirs[0].Name != "Google Chrome" {
+			t.Errorf("%s: %s comes first", goos, dirs[0].Name)
+		}
 	}
 }
 
@@ -132,7 +234,7 @@ func fakeUserChrome(t *testing.T) (ws string, dials, closes *atomic.Int32) {
 
 func TestAttachSharesOneConnection(t *testing.T) {
 	ws, dials, closes := fakeUserChrome(t)
-	br, err := attachChrome(endpoint{WS: ws})
+	br, _, err := attachChrome(endpoint{WS: ws})
 	if err != nil {
 		t.Fatal(err)
 	}
