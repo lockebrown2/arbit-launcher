@@ -77,12 +77,6 @@ func (m *Mux) Handle(f Frame) {
 	case "open":
 		go m.doOpen(f)
 	case "msg":
-		m.mu.Lock()
-		c := m.conns[f.Conn]
-		m.mu.Unlock()
-		if c == nil {
-			return
-		}
 		msg := wsMsg{typ: websocket.TextMessage, data: []byte(f.Data)}
 		if f.B {
 			b, err := base64.StdEncoding.DecodeString(f.Data)
@@ -91,9 +85,17 @@ func (m *Mux) Handle(f Frame) {
 			}
 			msg = wsMsg{typ: websocket.BinaryMessage, data: b}
 		}
-		select {
-		case c.out <- msg:
-		default: // the writer is far behind; drop the connection rather than grow without bound
+		m.mu.Lock() // held over the send: closeConn takes the connection out of conns before it closes out
+		c, full := m.conns[f.Conn], false
+		if c != nil {
+			select {
+			case c.out <- msg:
+			default:
+				full = true
+			}
+		}
+		m.mu.Unlock()
+		if full { // the writer is far behind; drop the connection rather than grow without bound
 			m.closeConn(f.Conn, true)
 		}
 	case "close":
