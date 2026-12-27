@@ -181,3 +181,21 @@ func TestRelayURL(t *testing.T) {
 		t.Error("chrome args")
 	}
 }
+
+// A tab can close (closeConn, from the browser's side) while the server still sends to it (Handle). The send must not
+// reach the closed channel, which would end the launcher.
+func TestCloseWhileSending(t *testing.T) {
+	m := NewMux(0, func(Frame) error { return nil }, nil)
+	for i := 1; i <= 5000; i++ {
+		m.start(i, &conn{write: func(wsMsg) error { return nil }, close: func() {}})
+		done := make(chan struct{})
+		go func() { m.closeConn(i, true); close(done) }()
+		for k := 0; k < 50; k++ {
+			m.Handle(Frame{Conn: i, Op: "msg", Data: "{}"})
+		}
+		<-done
+	}
+	if n := m.Open(); n != 0 {
+		t.Fatalf("%d connections left open", n)
+	}
+}
