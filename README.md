@@ -30,13 +30,11 @@ one it attached to, or why it opened the separate profile.
    `DELETE /api/pair`. Pairing needs the server's database; without it, use `./arbit-launcher --key <key>` (the first
    run also accepts a pasted key).
 3. The launcher opens its **control panel** in the side panel of the Arbit Chrome window, next to the page the agent
-   works on: type a task, attach files, watch the steps, Stop, Resume after a CAPTCHA pause, download the files the
-   agent made. You can click in the page any time. If you close the side panel, reopen it with the Arbit button in the
-   toolbar (under the puzzle icon; pin it to keep it visible) or Alt+Shift+A. The same panel is also at
-   `http://127.0.0.1:47821` (link printed in the terminal) for your normal browser; the launcher opens it there
-   instead when the side panel cannot be installed (Chrome older than about 126, or `--no-side-panel`). You can still
-   start desktop tasks from the Arbit web UI (**Browser: My computer**) too; both show the same history. The terminal
-   shows `connected`, `browser open` and `task running: <task text>` for each task.
+   works on. If you close the side panel, reopen it with the Arbit button in the toolbar (under the puzzle icon; pin it
+   to keep it visible) or Alt+Shift+A. The same panel is also at `http://127.0.0.1:47821` (link printed in the terminal)
+   for your normal browser; the launcher opens it there instead when the side panel cannot be installed (Chrome older
+   than about 126, or `--no-side-panel`). You can still start desktop tasks from the Arbit web UI (**Browser: Local
+   Chrome**). The terminal shows `connected`, `browser open` and `task running: <task text>` for each task.
 4. Ctrl+C closes the tunnel and the Chrome the launcher opened (never your own). Closing the Chrome window ends the launcher.
 
 Flags: `--pair`, `--key`, `--server` (default `https://agent.arbitapi.com`; `ws://localhost:8080` for a local server),
@@ -53,6 +51,20 @@ config folder) is moved there on the first run, with its logins.
 
 The config lives in: Windows `%AppData%\arbit-launcher`, macOS `~/Library/Application Support/arbit-launcher`,
 Linux `~/.config/arbit-launcher`.
+
+## The control panel
+
+It works like the agent page: attach files, follow-ups, recipes, History, formatted answers, the files the agent made.
+
+- **Browser** says where a task runs. **My Chrome** (the default each time the panel opens) runs everything on this
+  computer, 1 credit per step. **Datacenter** (1), **Auto** (1, and 4 after a site blocks it) and **Stealth** (4) run in a
+  browser on Arbit's servers, which the panel shows live, with **Take control**. They work while your Chrome is closed.
+- **Recipes** repeat a task's steps. In My Chrome a recipe is kept only when you press Save as recipe and runs only from
+  its Run button, in the agent's own tab; when the page no longer matches, the agent does the task instead. A task that
+  may have typed a password, card number or one-time code can't be saved. Each recipe runs in the browser it was saved in.
+- **History** lists what ran in your Chrome or was started from the panel. Clear history deletes only those.
+- **Open agent page**, **Account** and **Chat mode** open the agent page in your normal browser, without your key in the
+  link. Billing and API keys are managed there.
 
 ## Build (Go 1.22+, no cgo)
 
@@ -85,7 +97,8 @@ The side panel is a small extension the launcher writes to `extension/` in the c
 header instead of the cookie. Google Chrome ignores `--load-extension` since version 137, so the launcher installs
 it with `Extensions.loadUnpacked` over its DevTools websocket. The relay hides `chrome-extension://` pages
 from `/json/list`, so the agent and the live view never treat the panel as a tab. The key or token never reaches the page: the panel proxies
-only `/api/tasks*` and `/api/sessions*` to the server and adds `Authorization` itself.
+only `/api/tasks*`, `/api/sessions*`, `/api/recipes*`, `/api/batches*` and, read only, `/api/config` and `/api/trial` (credits
+left) to the server and adds `Authorization` itself, with `X-Arbit-Client: launcher` so the server knows the panel's tasks.
 
 ## Start at login and the tray icon
 
