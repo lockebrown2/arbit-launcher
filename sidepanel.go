@@ -15,9 +15,8 @@ import (
 
 // The control panel also runs inside the agent's Chrome, in the side panel, as a small extension. The launcher
 // writes the extension to the config folder each run (with config.js holding this run's panel address and key) and
-// installs it over Chrome's DevTools pipe with Extensions.loadUnpacked: Google Chrome ignores --load-extension since
-// version 137, and the pipe is the supported way. The pipe is only between this process and Chrome; the agent keeps
-// using the DevTools port.
+// installs it with Extensions.loadUnpacked (Google Chrome ignores --load-extension since version 137): over the
+// DevTools pipe of a Chrome it started, or the websocket of one it attached to.
 
 //go:embed extension
 var extensionFS embed.FS
@@ -46,9 +45,12 @@ func writeExtension(dir string, panelPort int, key string) error {
 	return nil
 }
 
-// pipeCDP is a DevTools client on Chrome's --remote-debugging-pipe: JSON messages, each ended by a NUL byte.
-type pipeCDP struct {
-	w       *os.File
+// cdpClient is the launcher's own DevTools connection: the pipe of a Chrome it started, or the websocket of one it
+// attached to.
+type cdpClient struct {
+	write   func([]byte) error
+	wmu     sync.Mutex                          // one write at a time
+	route   func(m cdpMessage, raw []byte) bool // sees each message first; true: it was not the launcher's
 	mu      sync.Mutex
 	next    int
 	pending map[int]chan pipeReply
@@ -60,74 +62,97 @@ type pipeReply struct {
 	Err    error
 }
 
-func newPipeCDP(w, r *os.File) *pipeCDP {
-	c := &pipeCDP{w: w, pending: map[int]chan pipeReply{}}
-	go c.read(r)
+type cdpMessage struct {
+	ID        int             `json:"id"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	SessionID string          `json:"sessionId"`
+	Result    json.RawMessage `json:"result"`
+	Error     *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+var errCDPClosed = errors.New("Chrome closed the DevTools connection")
+
+// newCDP numbers its commands from a billion, clear of the server's when both share a websocket.
+func newCDP(write func([]byte) error) *cdpClient {
+	return &cdpClient{write: write, next: 1e9, pending: map[int]chan pipeReply{}}
+}
+
+// newPipeCDP is a client on Chrome's --remote-debugging-pipe: JSON messages, each ended by a NUL byte.
+func newPipeCDP(w, r *os.File) *cdpClient {
+	c := newCDP(func(b []byte) error { _, err := w.Write(append(b, 0)); return err })
+	go func() {
+		br := bufio.NewReaderSize(r, 1<<16)
+		for {
+			msg, err := br.ReadBytes(0)
+			if err != nil {
+				c.fail()
+				return
+			}
+			c.handle(msg[:len(msg)-1])
+		}
+	}()
 	return c
 }
 
-func (c *pipeCDP) read(r *os.File) {
-	br := bufio.NewReaderSize(r, 1<<16)
-	for {
-		msg, err := br.ReadBytes(0)
-		if err != nil {
-			c.mu.Lock()
-			for id, ch := range c.pending {
-				ch <- pipeReply{Err: errors.New("Chrome closed the DevTools pipe")}
-				delete(c.pending, id)
-			}
-			c.pending = nil
-			c.mu.Unlock()
-			return
-		}
-		var m struct {
-			ID        int             `json:"id"`
-			Method    string          `json:"method"`
-			Params    json.RawMessage `json:"params"`
-			SessionID string          `json:"sessionId"`
-			Result    json.RawMessage `json:"result"`
-			Error     *struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(msg[:len(msg)-1], &m) != nil {
-			continue
-		}
-		if m.ID == 0 {
-			c.mu.Lock()
-			on := c.onEvent
-			c.mu.Unlock()
-			if on != nil && m.Method != "" {
-				on(m.Method, m.SessionID, m.Params)
-			}
-			continue
-		}
+// fail ends every waiting call, and those to come: Chrome is gone.
+func (c *cdpClient) fail() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, ch := range c.pending {
+		ch <- pipeReply{Err: errCDPClosed}
+	}
+	c.pending = nil
+}
+
+func (c *cdpClient) send(b []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return c.write(b)
+}
+
+// handle takes one message from Chrome.
+func (c *cdpClient) handle(msg []byte) {
+	var m cdpMessage
+	if json.Unmarshal(msg, &m) != nil || c.route != nil && c.route(m, msg) {
+		return
+	}
+	if m.ID == 0 {
 		c.mu.Lock()
-		ch := c.pending[m.ID]
-		delete(c.pending, m.ID)
+		on := c.onEvent
 		c.mu.Unlock()
-		if ch == nil {
-			continue
+		if on != nil && m.Method != "" {
+			on(m.Method, m.SessionID, m.Params)
 		}
-		if m.Error != nil {
-			ch <- pipeReply{Err: errors.New(m.Error.Message)}
-		} else {
-			ch <- pipeReply{Result: m.Result}
-		}
+		return
+	}
+	c.mu.Lock()
+	ch := c.pending[m.ID]
+	delete(c.pending, m.ID)
+	c.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	if m.Error != nil {
+		ch <- pipeReply{Err: errors.New(m.Error.Message)}
+	} else {
+		ch <- pipeReply{Result: m.Result}
 	}
 }
 
 // call sends one browser-level command and waits up to 10 s for its reply.
-func (c *pipeCDP) call(method string, params any, out any) error {
+func (c *cdpClient) call(method string, params any, out any) error {
 	return c.callSession("", method, params, out)
 }
 
 // callSession sends a command to an attached target's session ("" for the browser).
-func (c *pipeCDP) callSession(sessionID, method string, params any, out any) error {
+func (c *cdpClient) callSession(sessionID, method string, params any, out any) error {
 	c.mu.Lock()
 	if c.pending == nil {
 		c.mu.Unlock()
-		return errors.New("Chrome closed the DevTools pipe")
+		return errCDPClosed
 	}
 	c.next++
 	id := c.next
@@ -137,10 +162,9 @@ func (c *pipeCDP) callSession(sessionID, method string, params any, out any) err
 	if sessionID != "" {
 		m["sessionId"] = sessionID
 	}
-	b, _ := json.Marshal(m)
-	_, err := c.w.Write(append(b, 0))
 	c.mu.Unlock()
-	if err != nil {
+	b, _ := json.Marshal(m)
+	if err := c.send(b); err != nil {
 		return err
 	}
 	select {
@@ -160,16 +184,27 @@ func (c *pipeCDP) callSession(sessionID, method string, params any, out any) err
 	}
 }
 
+// post sends a command to a session and does not wait for the reply.
+func (c *cdpClient) post(sessionID, method string, params any) {
+	c.mu.Lock()
+	c.next++
+	id := c.next
+	c.mu.Unlock()
+	b, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params, "sessionId": sessionID})
+	_ = c.send(b)
+}
+
 type targetInfo struct {
 	TargetID string `json:"targetId"`
 	Type     string `json:"type"`
+	Title    string `json:"title"`
 	URL      string `json:"url"`
 	Embedder struct {
 		Active bool `json:"tabActive"`
 	} `json:"embedderData"`
 }
 
-func (c *pipeCDP) targets(kind string) ([]targetInfo, error) {
+func (c *cdpClient) targets(kind string) ([]targetInfo, error) {
 	var out struct {
 		TargetInfos []targetInfo `json:"targetInfos"`
 	}
@@ -178,7 +213,7 @@ func (c *pipeCDP) targets(kind string) ([]targetInfo, error) {
 }
 
 // installPanel loads the extension in dir into Chrome and returns its id.
-func installPanel(c *pipeCDP, dir string) (string, error) {
+func installPanel(c *cdpClient, dir string) (string, error) {
 	var out struct {
 		ID string `json:"id"`
 	}
@@ -190,7 +225,7 @@ func installPanel(c *pipeCDP, dir string) (string, error) {
 
 // openSidePanel clicks the extension's toolbar button on the active tab, which opens the side panel. The extension's
 // worker sets that behavior when it starts, so this retries for a few seconds until the panel page exists.
-func openSidePanel(c *pipeCDP, extID string) error {
+func openSidePanel(c *cdpClient, extID string) error {
 	prefix := "chrome-extension://" + extID + "/"
 	var last error = errors.New("the side panel did not open")
 	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(400 * time.Millisecond) {
@@ -226,7 +261,7 @@ func openSidePanel(c *pipeCDP, extID string) error {
 // sidePanel writes the extension for this run's panel, installs it and opens the side panel.
 func sidePanel(br *Browser, dir string, p *Panel) error {
 	if br.CDP == nil {
-		return errors.New("no DevTools pipe to Chrome")
+		return errors.New("no DevTools connection to Chrome")
 	}
 	if err := writeExtension(dir, p.Port, p.Secret()); err != nil {
 		return err
@@ -235,5 +270,6 @@ func sidePanel(br *Browser, dir string, p *Panel) error {
 	if err != nil {
 		return err
 	}
+	br.extID = id
 	return openSidePanel(br.CDP, id)
 }

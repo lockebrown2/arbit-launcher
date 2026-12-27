@@ -1,8 +1,24 @@
 # Arbit launcher
 
-Lets the Arbit browser agent drive Chrome on your own computer (your IP, your screen). It opens a **separate Chrome
-profile** (never your main one), listens for DevTools on `127.0.0.1` only, and dials out to the server over one
-websocket, so no inbound port or firewall change is needed.
+Lets the Arbit browser agent drive Chrome on your own computer (your IP, your screen). It uses the **Chrome you already
+have open**, with your logins, when remote debugging is on in it, and otherwise opens a **separate Chrome profile**. It
+talks to Chrome on `127.0.0.1` only and dials out to the server over one websocket, so no inbound port or firewall change
+is needed.
+
+## Use your own logged-in Chrome
+
+1. In Chrome (144 or newer), open `chrome://inspect/#remote-debugging` and turn on **Allow remote debugging for this
+   browser instance**.
+2. Run `arbit-launcher` and click **Allow** when Chrome asks "Allow remote debugging?" (once per launcher start; if you
+   do not answer in 2 minutes, or cancel, the launcher opens the separate profile).
+
+The panel header then says `attached to existing Chrome` instead of `dedicated profile`. The agent opens tabs of its own
+next to yours and **can use every site you are logged in to**. While it is attached, Chrome itself shows "Chrome is being
+controlled by automated test software"; no launcher setting can remove that. Ctrl+C disconnects and leaves your Chrome
+open. `--dedicated` always uses the separate profile, as does `--profile`.
+
+The launcher looks for a Chrome on `http://127.0.0.1:9222` first, then for the `DevToolsActivePort` file in Google
+Chrome's default user data folder.
 
 ## Run
 
@@ -20,16 +36,16 @@ websocket, so no inbound port or firewall change is needed.
    instead when the side panel cannot be installed (Chrome older than about 126, or `--no-side-panel`). You can still
    start desktop tasks from the Arbit web UI (**Browser: My computer**) too; both show the same history. The terminal
    shows `connected`, `browser open` and `task running: <task text>` for each task.
-4. Ctrl+C closes Chrome and the tunnel. Closing the Chrome window ends the launcher.
+4. Ctrl+C closes the tunnel and the Chrome the launcher opened (never your own). Closing the Chrome window ends the launcher.
 
 Flags: `--pair`, `--key`, `--server` (default `https://agent.arbitapi.com`; `ws://localhost:8080` for a local server),
-`--chrome <path>`, `--profile <dir>`, `--forget` (delete the saved key), `--no-open` (don't open the panel), `--no-panel` (no panel), `--no-side-panel` (panel in your normal browser, not in
+`--chrome <path>`, `--profile <dir>`, `--dedicated` (never attach to your own Chrome), `--forget` (delete the saved key), `--no-open` (don't open the panel), `--no-panel` (no panel), `--no-side-panel` (panel in your normal browser, not in
 Chrome's side panel).
 Google Chrome is found automatically and preferred over Edge, then Chromium (standard install folders; `PATH` on Linux).
 Use Google Chrome for Google accounts: Google's sign-in refuses Chromium and Chrome for Testing ("This browser or app may
-not be secure"). The launcher never passes `--enable-automation`; it passes `--disable-blink-features=AutomationControlled`
-(its DevTools pipe would otherwise set `navigator.webdriver`) and, as a fallback, hides `navigator.webdriver` in every page
-before the page's scripts run. The profile folder is kept between runs, so Google logins stay signed in.
+not be secure"). The launcher passes neither `--enable-automation` nor `--disable-blink-features=AutomationControlled`,
+which make Chrome show a warning bar. Its DevTools pipe sets `navigator.webdriver`, so it hides that over DevTools in every
+page and frame before the page's scripts run. The profile folder is kept between runs, so Google logins stay signed in.
 
 Config and profile live in: Windows `%AppData%\arbit-launcher`, macOS `~/Library/Application Support/arbit-launcher`,
 Linux `~/.config/arbit-launcher`.

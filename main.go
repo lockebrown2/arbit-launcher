@@ -1,4 +1,5 @@
-// arbit-launcher opens a separate Chrome profile on this computer and lets the Arbit browser agent drive it.
+// arbit-launcher lets the Arbit browser agent drive Chrome on this computer: the Chrome already open, if it has remote
+// debugging on, else a separate Chrome profile it starts.
 // It dials out to the server, so no inbound port or firewall change is needed.
 package main
 
@@ -155,6 +156,7 @@ func main() {
 	chrome := flag.String("chrome", "", "path to Chrome, Edge or Chromium (default: find one)")
 	profile := flag.String("profile", "", "profile folder (default: arbit-agent-profile in the config folder)")
 	pairCode := flag.String("pair", "", "pairing code shown on the Arbit web page (saved as a token; no API key needed)")
+	dedicated := flag.Bool("dedicated", false, "always start the separate Chrome profile, even when your own Chrome has remote debugging on")
 	noPanel := flag.Bool("no-panel", false, "do not serve the control panel on 127.0.0.1")
 	noOpen := flag.Bool("no-open", false, "do not open the control panel in your browser at start")
 	noSide := flag.Bool("no-side-panel", false, "do not put the control panel in the agent Chrome's side panel (open it in your normal browser)")
@@ -229,32 +231,18 @@ func main() {
 		fatal("%v", err)
 	}
 
-	path := *chrome
-	if path == "" {
-		if path, err = findChrome(); err != nil {
-			fatal("%v", err)
-		}
+	var br *Browser
+	mode := "attached"
+	if !*dedicated && *profile == "" {
+		br = attachExisting()
 	}
-	prof := *profile
-	if prof == "" {
-		prof = filepath.Join(dir, "arbit-agent-profile")
-	}
-	br, err := startChrome(path, prof, 0)
-	if err != nil {
-		fatal("%v", err)
-	}
-	logf("browser open (separate profile: %s)", prof)
-	if !isGoogleChrome(path) {
-		logf("note: %s is not Google Chrome; Google sign-in may say \"This browser or app may not be secure\". Install Google Chrome for Google accounts.", path)
-	}
-	if br.CDP != nil {
-		if err := hideAutomation(br.CDP); err != nil {
-			logf("could not hide automation from pages: %v", err)
-		}
+	if br == nil {
+		mode = "dedicated"
+		br = startDedicated(*chrome, *profile, dir)
 	}
 	on := autostartEnabled()
 	state.set(func(s *State) {
-		s.Browser, s.Server, s.Paired, s.Autostart, s.Asked = true, cfg.Server, cfg.Token != "", on, cfg.Asked || on
+		s.Browser, s.Mode, s.Server, s.Paired, s.Autostart, s.Asked = true, mode, cfg.Server, cfg.Token != "", on, cfg.Asked || on
 	})
 	var link string
 	var cfgMu sync.Mutex
@@ -309,11 +297,60 @@ func main() {
 	go runTray(ctx, stop, link, setAuto)
 
 	err = runTunnel(ctx, endpoint, secret, br)
-	logf("closing the browser")
+	if br.Attached {
+		logf("disconnecting from your Chrome (it stays open)")
+	} else {
+		logf("closing the browser")
+	}
 	br.Close()
 	if err != nil {
 		fatal("%v", err)
 	}
+}
+
+// attachExisting connects to the Chrome the user already has open, or returns nil when there is none to use.
+func attachExisting() *Browser {
+	ep, ok := findEndpoint(debugPort, chromeUserData())
+	if !ok {
+		return nil
+	}
+	if ep.Asks {
+		logf("found your Chrome: click Allow in it (\"Allow remote debugging?\") to let Arbit use it")
+	}
+	br, err := attachChrome(ep)
+	if err != nil {
+		logf("could not attach to your Chrome (%v); opening a separate profile instead", err)
+		return nil
+	}
+	logf("attached to existing Chrome (your own window and logins)")
+	return br
+}
+
+// startDedicated starts Chrome with the launcher's separate profile.
+func startDedicated(path, prof, dir string) *Browser {
+	var err error
+	if path == "" {
+		if path, err = findChrome(); err != nil {
+			fatal("%v", err)
+		}
+	}
+	if prof == "" {
+		prof = filepath.Join(dir, "arbit-agent-profile")
+	}
+	br, err := startChrome(path, prof, 0)
+	if err != nil {
+		fatal("%v", err)
+	}
+	logf("browser open (dedicated profile: %s)", prof)
+	if !isGoogleChrome(path) {
+		logf("note: %s is not Google Chrome; Google sign-in may say \"This browser or app may not be secure\". Install Google Chrome for Google accounts.", path)
+	}
+	if br.CDP != nil {
+		if err := hideAutomation(br.CDP); err != nil {
+			logf("could not hide automation from pages: %v", err)
+		}
+	}
+	return br
 }
 
 func fatal(format string, a ...any) {
@@ -382,6 +419,7 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 		return ws.WriteJSON(f)
 	}
 	mux := NewMux(br.Port, send, func(text string) { logf("task running: %s", oneLine(text)) })
+	mux.Shared = br.Shared
 	defer mux.CloseAll()
 	logf("connected to %s", ws.RemoteAddr())
 	state.set(func(s *State) { s.Connected, s.Message = true, "" })

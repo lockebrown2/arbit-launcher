@@ -44,6 +44,7 @@ func allowed(path string) bool {
 // Mux answers the server's frames from the Chrome listening on 127.0.0.1:Port.
 type Mux struct {
 	Port   int
+	Shared *sharedChrome     // set when attached to the user's own Chrome; used instead of Port
 	Send   func(Frame) error // writes a frame to the tunnel; must be safe to call concurrently
 	OnTask func(text string)
 
@@ -52,8 +53,9 @@ type Mux struct {
 }
 
 type conn struct {
-	ws  *websocket.Conn
-	out chan wsMsg
+	write func(wsMsg) error
+	close func()
+	out   chan wsMsg
 }
 
 type wsMsg struct {
@@ -110,21 +112,27 @@ func (m *Mux) doHTTP(f Frame) {
 		_ = m.Send(reply)
 		return
 	}
-	cl := http.Client{Timeout: 10 * time.Second}
-	resp, err := cl.Get("http://" + m.base() + f.Path)
-	if err != nil {
-		reply.Status = 502
-		_ = m.Send(reply)
-		return
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	status, body := m.fetch(f.Path)
 	if p := strings.SplitN(f.Path, "?", 2)[0]; p == "/json" || p == "/json/list" {
 		body = hideExtensionPages(body)
 	}
-	reply.Status = resp.StatusCode
+	reply.Status = status
 	reply.Data = string(body)
 	_ = m.Send(reply)
+}
+
+func (m *Mux) fetch(path string) (int, []byte) {
+	if m.Shared != nil {
+		return m.Shared.http(path)
+	}
+	cl := http.Client{Timeout: 10 * time.Second}
+	resp, err := cl.Get("http://" + m.base() + path)
+	if err != nil {
+		return http.StatusBadGateway, nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	return resp.StatusCode, body
 }
 
 // hideExtensionPages drops chrome-extension:// pages (the launcher's own side panel) from a /json/list reply, so the
@@ -156,6 +164,17 @@ func (m *Mux) doOpen(f Frame) {
 		_ = m.Send(Frame{Conn: f.Conn, Op: "close"})
 		return
 	}
+	if m.Shared != nil {
+		v, err := m.Shared.open(f.Path,
+			func(b []byte) { _ = m.Send(Frame{Conn: f.Conn, Op: "msg", Data: string(b)}) },
+			func() { m.closeConn(f.Conn, true) })
+		if err != nil {
+			_ = m.Send(Frame{Conn: f.Conn, Op: "close"})
+			return
+		}
+		m.start(f.Conn, &conn{write: func(w wsMsg) error { return v.send(w.data) }, close: v.close})
+		return
+	}
 	d := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	ws, _, err := d.Dial("ws://"+m.base()+f.Path, nil) // no Origin header, which Chrome requires for non-browser clients
 	if err != nil {
@@ -163,20 +182,7 @@ func (m *Mux) doOpen(f Frame) {
 		return
 	}
 	ws.SetReadLimit(64 << 20)
-	c := &conn{ws: ws, out: make(chan wsMsg, 1024)}
-	m.mu.Lock()
-	m.conns[f.Conn] = c
-	m.mu.Unlock()
-	_ = m.Send(Frame{Conn: f.Conn, Op: "open", Status: 200})
-
-	go func() { // server -> browser
-		for msg := range c.out {
-			if ws.WriteMessage(msg.typ, msg.data) != nil {
-				break
-			}
-		}
-		ws.Close()
-	}()
+	m.start(f.Conn, &conn{write: func(w wsMsg) error { return ws.WriteMessage(w.typ, w.data) }, close: func() { ws.Close() }})
 	go func() { // browser -> server
 		for {
 			typ, data, err := ws.ReadMessage()
@@ -197,6 +203,23 @@ func (m *Mux) doOpen(f Frame) {
 	}()
 }
 
+// start registers an open browser connection, tells the server, and passes on what the server sends.
+func (m *Mux) start(id int, c *conn) {
+	c.out = make(chan wsMsg, 1024)
+	m.mu.Lock()
+	m.conns[id] = c
+	m.mu.Unlock()
+	_ = m.Send(Frame{Conn: id, Op: "open", Status: 200})
+	go func() {
+		for msg := range c.out {
+			if c.write(msg) != nil {
+				break
+			}
+		}
+		c.close()
+	}()
+}
+
 // closeConn ends a browser connection; tell is set when the server should hear about it.
 func (m *Mux) closeConn(id int, tell bool) {
 	m.mu.Lock()
@@ -207,7 +230,7 @@ func (m *Mux) closeConn(id int, tell bool) {
 		return
 	}
 	close(c.out)
-	c.ws.Close()
+	c.close()
 	if tell {
 		_ = m.Send(Frame{Conn: id, Op: "close"})
 	}
