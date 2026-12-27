@@ -30,6 +30,7 @@ type State struct {
 	mu        sync.Mutex
 	Connected bool   `json:"connected"`
 	Browser   bool   `json:"browser"`
+	Mode      string `json:"mode"` // "attached" (the user's own Chrome) or "dedicated" (the launcher's profile)
 	Server    string `json:"server"`
 	Paired    bool   `json:"paired"` // true: a launcher token; false: an API key
 	Message   string `json:"message,omitempty"`

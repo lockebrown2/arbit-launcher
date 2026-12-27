@@ -24,6 +24,11 @@ async function status() {
     const s = await api('/local/status');
     $('conn').textContent = s.connected ? 'connected' : 'not connected'; $('conn').className = 'pill2 ' + (s.connected ? 'on' : 'off');
     $('brw').textContent = s.browser ? 'browser open' : 'browser closed'; $('brw').className = 'pill2 ' + (s.browser ? 'on' : 'off');
+    $('mode').style.display = s.mode ? '' : 'none';
+    $('mode').textContent = s.mode === 'attached' ? 'attached to existing Chrome' : 'dedicated profile';
+    $('mode').className = 'pill2 ' + (s.mode === 'attached' ? 'on' : '');
+    $('mode').title = s.mode === 'attached' ? 'The agent works in your own Chrome, with the sites you are logged in to.'
+      : 'The agent works in a separate Chrome profile. To use your own logins, open chrome://inspect/#remote-debugging in Chrome, allow remote debugging, and start the launcher again.';
     $('srv').textContent = s.server + (s.message ? ' · ' + s.message : '');
     connected = s.connected && s.browser;
     $('auto').checked = !!s.autostart; $('suggest').style.display = s.asked ? 'none' : '';

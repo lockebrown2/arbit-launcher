@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // findChrome returns the installed Google Chrome, else Edge, else Chromium. Google's sign-in refuses Chromium builds and
@@ -77,13 +79,19 @@ func freePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
-// Browser is the Chrome the launcher started.
+// Browser is the Chrome the agent works in: one the launcher started (Cmd, Port, pipe), or the user's own, already
+// running, that it attached to (Attached, Shared, ws).
 type Browser struct {
 	Cmd  *exec.Cmd
 	Port int
-	Done chan struct{} // closed when Chrome exits
-	CDP  *pipeCDP      // the launcher's own DevTools pipe (installs the side panel); nil if Chrome has none
+	Done chan struct{} // closed when Chrome exits or drops the connection
+	CDP  *cdpClient    // the launcher's own DevTools connection (installs the side panel); nil if Chrome has none
 	pipe []*os.File    // kept open for Chrome's lifetime
+
+	Attached bool
+	Shared   *sharedChrome // carries the server's connections
+	ws       *websocket.Conn
+	extID    string // the side panel extension
 }
 
 // chromeArgs is the whole command line. The profile is a separate directory, never the user's own.
@@ -98,10 +106,8 @@ func chromeArgs(port int, profile string) []string {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--enable-unsafe-extension-debugging", // lets the launcher's pipe install the side panel extension
-		// The DevTools pipe (the side panel's) counts as automation: without this navigator.webdriver is true, and
-		// Google's sign-in refuses the browser. Never --enable-automation (it adds the "controlled by automated
-		// test software" bar and sets navigator.webdriver too).
-		"--disable-blink-features=AutomationControlled",
+		// Never --disable-blink-features=AutomationControlled ("You are using an unsupported command-line flag" bar) or
+		// --enable-automation ("controlled by automated test software" bar): hideAutomation covers navigator.webdriver.
 	}, chromeExtraArgs...)
 }
 
@@ -150,8 +156,17 @@ func startChrome(path, profile string, port int) (*Browser, error) {
 	return nil, errors.New("Chrome did not open its DevTools port in 30 seconds")
 }
 
-// Close stops Chrome (asks politely first where the OS has a way to).
+// Close stops Chrome (asks politely first where the OS has a way to). The user's own Chrome stays open: Close only
+// takes the side panel out of it and disconnects.
 func (b *Browser) Close() {
+	if b.Attached {
+		if b.extID != "" {
+			_ = b.CDP.call("Extensions.uninstall", map[string]string{"id": b.extID}, nil)
+		}
+		b.ws.Close()
+		<-b.Done
+		return
+	}
 	if b.Cmd.Process == nil {
 		return
 	}

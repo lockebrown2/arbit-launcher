@@ -5,13 +5,12 @@ import (
 	"testing"
 )
 
-func TestChromeArgsHideAutomation(t *testing.T) {
+func TestChromeArgsShowNoInfobar(t *testing.T) {
 	args := strings.Join(chromeArgs(9222, "/tmp/p"), " ")
-	if !strings.Contains(args, "--disable-blink-features=AutomationControlled") {
-		t.Fatal("missing --disable-blink-features=AutomationControlled")
-	}
-	if strings.Contains(args, "--enable-automation") {
-		t.Fatal("--enable-automation must not be passed")
+	for _, bad := range []string{"--disable-blink-features", "--enable-blink-features", "--enable-automation", "--no-sandbox"} {
+		if strings.Contains(args, bad) {
+			t.Errorf("%s puts a warning bar in the window", bad)
+		}
 	}
 }
 
