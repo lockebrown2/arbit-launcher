@@ -187,15 +187,27 @@ async function setAuto(on) {
 $('auto').onchange = () => setAuto($('auto').checked);
 $('autoyes').onclick = () => setAuto(true);
 $('autono').onclick = () => setAuto(false);
-// credits left, for a launcher that holds an API key; a paired one may not read them, so nothing is shown
-let balOff = false, trialKey = false;
+// the credits left, as on the agent page. A key without a balance (the account owner's own) has no limit to show
+let trialKey = false, balAt = 0;
 async function balance() {
-  if (balOff) return;
+  balAt = Date.now();
+  const el = $('bal');
   try {
-    const b = await api('/api/trial'); trialKey = b.kind === 'trial';
-    $('bal').innerHTML = `<b>${Number(b.credits).toLocaleString()}</b> credits`;
+    const b = await api('/api/trial'), n = b.credits; trialKey = b.kind === 'trial';
+    if (n == null) return noLimit(el);
+    const low = n < 20 && !(b.overage || {}).enabled;
+    setHtml(el, (n < 0 ? `<span><b>0</b> credits, ${Number(-n).toLocaleString()} of overage</span>` : `<span><b>${Number(n).toLocaleString()}</b> credits</span>`) +
+      (low ? '<button type="button" data-do="site" data-page="buy">Buy credits &#8599;</button>' : ''));
+    el.title = trialKey ? 'Free trial credits left' : 'Credits left on this key, shared with the agent page and Arbit Chat'; el.classList.toggle('low', low); el.hidden = false;
     if (trialKey && !bwPicked && $('bw').value === 'desktop') { $('bw').value = cfg.cloud_browser ? 'auto' : 'local'; bwState(); }
-  } catch (e) { if ([401, 403, 404].includes(e.status)) { balOff = true; $('bal').textContent = ''; } }
+  } catch (e) {
+    if (e.status === 404) noLimit(el);  // the server's answer for a key without a balance
+    else if ([401, 403].includes(e.status)) el.hidden = true;
+  }  // anything else is a hiccup: what is shown stays
+}
+function noLimit(el) {
+  setHtml(el, 'No credit limit'); el.classList.remove('low'); el.hidden = false;
+  el.title = 'The key this launcher uses has no credit balance: its tasks are not billed per step.';
 }
 
 // ---- where the task runs. My Chrome is picked each time the panel opens: the others cost up to 4 credits a step
@@ -345,7 +357,7 @@ echo "$R" | ${py('d.get("result") or d.get("error")')}`;
 // ---- examples
 const EXAMPLES = [
   {label: 'Live Research & Extraction', task: 'Go to hackernews and create a downloadable pdf for me that is one page and summarizes the 3 most interesting of the top 5 stories.'},
-  {label: 'Agent Meets Chatbot', fav: true, task: "Go to https://arbitapi.com/demo-bot and strike up a conversation with it for about 5 messages. Share the whole conversation with me and make sure it's interesting!"},
+  {label: 'Agent Meets Chatbot', fav: true, task: "Go to https://arbitapi.com/chat and strike up a conversation with it for about 5 messages. Share the whole conversation with me and make sure it's interesting!"},
   {label: 'Multi-Step Search & Compare', search: true, task: 'Find the current pricing tiers for Supabase and Neon Postgres, then return a side-by-side comparison table.'},
   {label: 'E-Commerce Check', task: 'Search Amazon for "USB-C NVMe enclosure" and return the top 3 results with prices, ratings, and direct URLs.'},
 ];
@@ -911,5 +923,7 @@ async function refresh() {
 (async function loop() { await refresh().catch(e => console.warn(e)); setTimeout(loop, busy ? 1000 : 5000); })();
 (async () => { await status(); showEmptyOnce(); while (!await loadConfig()) await new Promise(r => setTimeout(r, 3000)); bwState(); balance(); })();
 function showEmptyOnce() { if (!sel) showEmpty(); }
-setInterval(status, 3000); setInterval(balance, 30000);
+setInterval(status, 3000);
+// live while a task runs (it is charged step by step), else every 20 s
+setInterval(() => { if (Date.now() - balAt > (busy ? 2500 : 20000)) balance(); }, 1000);
 renderHistBox(); taskPh(); $('task').focus();

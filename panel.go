@@ -73,7 +73,7 @@ type Panel struct {
 
 // sitePages are the agent page's links the panel opens, by name: the page never sends an address, and none carries
 // the key.
-var sitePages = map[string]string{"agent": "/", "account": "/?account=1", "buy": "/?buy=1", "chat": "/#chat=1",
+var sitePages = map[string]string{"agent": "/", "account": "/?account=1", "buy": "/?buy=1",
 	"docs": "/developers"}
 
 func NewPanel(server, authSecret string, st *State) (*Panel, error) {
