@@ -10,47 +10,62 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
-// findChrome returns the first installed Chrome, Edge or Chromium for this OS.
+// findChrome returns the installed Google Chrome, else Edge, else Chromium. Google's sign-in refuses Chromium builds and
+// Chrome for Testing ("This browser or app may not be secure"), so Google Chrome comes first on every OS, from any of
+// its install locations, before any other browser.
 func findChrome() (string, error) {
-	var names []string
-	var paths []string
+	for _, group := range chromeCandidates() {
+		for _, p := range group {
+			if filepath.IsAbs(p) {
+				if st, err := os.Stat(p); err == nil && !st.IsDir() {
+					return p, nil
+				}
+			} else if lp, err := exec.LookPath(p); err == nil {
+				return lp, nil
+			}
+		}
+	}
+	return "", errors.New("no Google Chrome, Edge or Chromium found; install Google Chrome or pass --chrome <path>")
+}
+
+// chromeCandidates lists where each browser installs, best first: Google Chrome, then Edge, then Chromium.
+// Absolute paths are checked as files, bare names are looked up on PATH.
+func chromeCandidates() [][]string {
+	var chrome, edge, chromium []string
 	switch runtime.GOOS {
 	case "windows":
-		for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LocalAppData")} {
+		for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LocalAppData")} {
 			if root == "" {
 				continue
 			}
-			paths = append(paths,
-				filepath.Join(root, `Google\Chrome\Application\chrome.exe`),
-				filepath.Join(root, `Microsoft\Edge\Application\msedge.exe`),
-				filepath.Join(root, `Chromium\Application\chrome.exe`))
+			chrome = append(chrome, filepath.Join(root, `Google\Chrome\Application\chrome.exe`))
+			edge = append(edge, filepath.Join(root, `Microsoft\Edge\Application\msedge.exe`))
+			chromium = append(chromium, filepath.Join(root, `Chromium\Application\chrome.exe`))
 		}
 	case "darwin":
-		paths = []string{
-			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-			"/Applications/Chromium.app/Contents/MacOS/Chromium",
-		}
+		chrome = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
 		if home, err := os.UserHomeDir(); err == nil {
-			paths = append(paths, filepath.Join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+			chrome = append(chrome, filepath.Join(home, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
 		}
+		edge = []string{"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
+		chromium = []string{"/Applications/Chromium.app/Contents/MacOS/Chromium"}
 	default:
-		names = []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable"}
+		chrome = []string{"google-chrome-stable", "google-chrome", "/opt/google/chrome/chrome"}
+		edge = []string{"microsoft-edge-stable", "microsoft-edge"}
+		chromium = []string{"chromium", "chromium-browser"}
 	}
-	for _, p := range paths {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p, nil
-		}
-	}
-	for _, n := range names {
-		if p, err := exec.LookPath(n); err == nil {
-			return p, nil
-		}
-	}
-	return "", errors.New("no Chrome, Edge or Chromium found; install Chrome or pass --chrome <path>")
+	return [][]string{chrome, edge, chromium}
+}
+
+// isGoogleChrome reports whether path looks like Google Chrome itself (not Chromium or Chrome for Testing).
+func isGoogleChrome(path string) bool {
+	p := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+	return !strings.Contains(p, "chrome-for-testing") && !strings.Contains(p, "for testing") && !strings.Contains(p, "ms-playwright") && !strings.Contains(p, "chromium") &&
+		(strings.Contains(p, "google/chrome") || strings.Contains(p, "google chrome") || strings.Contains(p, "google-chrome"))
 }
 
 func freePort() (int, error) {
@@ -83,6 +98,10 @@ func chromeArgs(port int, profile string) []string {
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--enable-unsafe-extension-debugging", // lets the launcher's pipe install the side panel extension
+		// The DevTools pipe (the side panel's) counts as automation: without this navigator.webdriver is true, and
+		// Google's sign-in refuses the browser. Never --enable-automation (it adds the "controlled by automated
+		// test software" bar and sets navigator.webdriver too).
+		"--disable-blink-features=AutomationControlled",
 	}, chromeExtraArgs...)
 }
 

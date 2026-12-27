@@ -244,6 +244,14 @@ func main() {
 		fatal("%v", err)
 	}
 	logf("browser open (separate profile: %s)", prof)
+	if !isGoogleChrome(path) {
+		logf("note: %s is not Google Chrome; Google sign-in may say \"This browser or app may not be secure\". Install Google Chrome for Google accounts.", path)
+	}
+	if br.CDP != nil {
+		if err := hideAutomation(br.CDP); err != nil {
+			logf("could not hide automation from pages: %v", err)
+		}
+	}
 	on := autostartEnabled()
 	state.set(func(s *State) {
 		s.Browser, s.Server, s.Paired, s.Autostart, s.Asked = true, cfg.Server, cfg.Token != "", on, cfg.Asked || on

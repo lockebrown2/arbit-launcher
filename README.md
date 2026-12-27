@@ -25,7 +25,11 @@ websocket, so no inbound port or firewall change is needed.
 Flags: `--pair`, `--key`, `--server` (default `https://agent.arbitapi.com`; `ws://localhost:8080` for a local server),
 `--chrome <path>`, `--profile <dir>`, `--forget` (delete the saved key), `--no-open` (don't open the panel), `--no-panel` (no panel), `--no-side-panel` (panel in your normal browser, not in
 Chrome's side panel).
-Chrome, Edge or Chromium is found automatically (standard install folders; `PATH` on Linux).
+Google Chrome is found automatically and preferred over Edge, then Chromium (standard install folders; `PATH` on Linux).
+Use Google Chrome for Google accounts: Google's sign-in refuses Chromium and Chrome for Testing ("This browser or app may
+not be secure"). The launcher never passes `--enable-automation`; it passes `--disable-blink-features=AutomationControlled`
+(its DevTools pipe would otherwise set `navigator.webdriver`) and, as a fallback, hides `navigator.webdriver` in every page
+before the page's scripts run. The profile folder is kept between runs, so Google logins stay signed in.
 
 Config and profile live in: Windows `%AppData%\arbit-launcher`, macOS `~/Library/Application Support/arbit-launcher`,
 Linux `~/.config/arbit-launcher`.
