@@ -18,7 +18,7 @@ func TestPanelKeyHeader(t *testing.T) {
 	})
 	srv := httptest.NewServer(api)
 	defer srv.Close()
-	p, err := NewPanel(srv.URL, "lt-token", &State{})
+	p, err := NewPanel(srv.URL, NewLogin("lt-token"), &State{})
 	if err != nil {
 		t.Fatal(err)
 	}

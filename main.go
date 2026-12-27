@@ -183,7 +183,7 @@ func main() {
 		*noOpen = true
 	}
 	if *key != "" {
-		cfg.Key = strings.TrimSpace(*key)
+		cfg.Key, cfg.Token = strings.TrimSpace(*key), "" // the key replaces any saved pairing
 		if err := saveConfig(dir, cfg); err != nil {
 			fatal("could not save the key: %v", err)
 		}
@@ -244,8 +244,25 @@ func main() {
 	state.set(func(s *State) {
 		s.Browser, s.Mode, s.Server, s.Paired, s.Autostart, s.Asked = true, mode, cfg.Server, cfg.Token != "", on, cfg.Asked || on
 	})
+	login := NewLogin(secret)
 	var link string
 	var cfgMu sync.Mutex
+	pairAgain := func(code string) error {
+		cfgMu.Lock()
+		defer cfgMu.Unlock()
+		tok, err := claimCode(cfg.Server, code)
+		if err != nil {
+			return err
+		}
+		cfg.Token, cfg.Key = tok, ""
+		if err := saveConfig(dir, cfg); err != nil {
+			return fmt.Errorf("could not save the pairing: %v", err)
+		}
+		logf("paired again")
+		state.set(func(s *State) { s.Paired, s.Rejected, s.Message = true, false, "" })
+		login.Set(tok)
+		return nil
+	}
 	setAuto := func(on bool) error {
 		cfgMu.Lock()
 		defer cfgMu.Unlock()
@@ -258,11 +275,11 @@ func main() {
 		return nil
 	}
 	if !*noPanel {
-		p, err := NewPanel(cfg.Server, secret, state)
+		p, err := NewPanel(cfg.Server, login, state)
 		if err != nil {
 			fatal("control panel: %v", err)
 		}
-		p.SetAutostart = setAuto
+		p.SetAutostart, p.Pair = setAuto, pairAgain
 		link, err = p.Start(47821)
 		if err != nil {
 			fatal("control panel: %v", err)
@@ -296,7 +313,7 @@ func main() {
 
 	go runTray(ctx, stop, link, setAuto)
 
-	err = runTunnel(ctx, endpoint, secret, br)
+	err = runTunnel(ctx, endpoint, login, br, !*noPanel)
 	if br.Attached {
 		logf("disconnecting from your Chrome (it stays open)")
 	} else {
@@ -343,14 +360,33 @@ func fatal(format string, a ...any) {
 	os.Exit(1)
 }
 
-// runTunnel keeps one websocket to the server until ctx ends, reconnecting with backoff.
-func runTunnel(ctx context.Context, endpoint, key string, br *Browser) error {
+// runTunnel keeps one websocket to the server until ctx ends, reconnecting with backoff, and at once after pairing
+// again. With canPair (there is a control panel) a refused login waits for that; without, it ends the launcher.
+func runTunnel(ctx context.Context, endpoint string, login *Login, br *Browser, canPair bool) error {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		err := tunnelOnce(ctx, endpoint, key, br)
+		key, changed := login.Get()
+		c, cancel := until(ctx, changed)
+		err := tunnelOnce(c, endpoint, key, br)
+		replaced := c.Err() != nil
+		cancel()
 		if ctx.Err() != nil {
 			return nil
+		}
+		if replaced {
+			backoff = time.Second
+			continue
+		}
+		if errors.Is(err, errRefused) && canPair {
+			logf("%v", err)
+			state.set(func(s *State) { s.Connected, s.Rejected, s.Message = false, true, "not signed in: pair again" })
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-changed:
+			}
+			continue
 		}
 		var fe fatalErr
 		if errors.As(err, &fe) {
@@ -365,6 +401,7 @@ func runTunnel(ctx context.Context, endpoint, key string, br *Browser) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-changed:
 		case <-time.After(backoff):
 		}
 		if backoff *= 2; backoff > 30*time.Second {
@@ -379,6 +416,8 @@ var state = &State{}
 
 type fatalErr string
 
+const errRefused = fatalErr("the server did not accept this launcher's key or pairing (pair again in the control panel, or run with --pair <code> or --key)")
+
 func (e fatalErr) Error() string { return string(e) }
 
 func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
@@ -390,7 +429,7 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 	ws, resp, err := d.DialContext(ctx, endpoint, h)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
-			return fatalErr("the server did not accept this launcher's key or pairing (run with --pair <code> or --key to set it again)")
+			return errRefused
 		}
 		return err
 	}
@@ -407,7 +446,7 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 	mux.Shared = br.Shared
 	defer mux.CloseAll()
 	logf("connected to %s", ws.RemoteAddr())
-	state.set(func(s *State) { s.Connected, s.Message = true, "" })
+	state.set(func(s *State) { s.Connected, s.Rejected, s.Message = true, false, "" })
 	defer state.set(func(s *State) { s.Connected = false })
 
 	go func() { // Ctrl+C: close the tunnel
@@ -426,7 +465,7 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 				case 4000:
 					return fatalErr("another launcher with this key connected; this one is closing")
 				case 4401: // also sent when the pairing is revoked
-					return fatalErr("the server did not accept this launcher's key or pairing (run with --pair <code> or --key to set it again)")
+					return errRefused
 				}
 			}
 			return err

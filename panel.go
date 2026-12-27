@@ -32,8 +32,9 @@ type State struct {
 	Browser   bool   `json:"browser"`
 	Mode      string `json:"mode"` // "attached" (the user's own Chrome) or "dedicated" (the launcher's profile)
 	Server    string `json:"server"`
-	Site      string `json:"site"`   // the agent page, https://host
-	Paired    bool   `json:"paired"` // true: a launcher token; false: an API key
+	Site      string `json:"site"`     // the agent page, https://host
+	Paired    bool   `json:"paired"`   // true: a launcher token; false: an API key
+	Rejected  bool   `json:"rejected"` // the server refused the key or pairing: pair again
 	Message   string `json:"message,omitempty"`
 	Autostart bool   `json:"autostart"` // start at login is on
 	Asked     bool   `json:"asked"`     // the user has answered the start-at-login suggestion
@@ -67,16 +68,18 @@ type Panel struct {
 	state  *State
 	// SetAutostart turns start at login on or off and remembers the answer.
 	SetAutostart func(on bool) error
+	// Pair trades a pairing code for a new login and reconnects with it.
+	Pair func(code string) error
 	// Open shows a link in the user's normal browser (openURL; tests replace it).
 	Open func(u string) error
 }
 
 // sitePages are the agent page's links the panel opens, by name: the page never sends an address, and none carries
 // the key.
-var sitePages = map[string]string{"agent": "/", "account": "/?account=1", "buy": "/?buy=1",
+var sitePages = map[string]string{"agent": "/", "account": "/?account=1", "buy": "/?buy=1", "setup": "/?setup=1",
 	"docs": "/developers"}
 
-func NewPanel(server, authSecret string, st *State) (*Panel, error) {
+func NewPanel(server string, login *Login, st *State) (*Panel, error) {
 	base, err := httpBase(server)
 	if err != nil {
 		return nil, err
@@ -98,7 +101,7 @@ func NewPanel(server, authSecret string, st *State) (*Panel, error) {
 			r.Out.Header.Del("X-Arbit-Panel")
 			r.Out.Header.Del("X-Arbit-Panel-Key")
 			r.Out.Header.Set("X-Arbit-Client", "launcher") // the server marks its tasks as this panel's
-			if authSecret != "" {
+			if authSecret, _ := login.Get(); authSecret != "" {
 				r.Out.Header.Set("Authorization", "Bearer "+authSecret)
 			}
 		},
@@ -180,6 +183,22 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(p.state.json())
+	case r.URL.Path == "/local/pair" && r.Method == http.MethodPost:
+		var in struct {
+			Code string `json:"code"`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&in); err != nil || p.Pair == nil || !looksLikeCode(in.Code) {
+			http.Error(w, `{"detail":"A pairing code looks like ABCD-2345."}`, http.StatusBadRequest)
+			return
+		}
+		if err := p.Pair(strings.TrimSpace(in.Code)); err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			b, _ := json.Marshal(map[string]string{"detail": "Could not pair: " + err.Error()})
+			_, _ = w.Write(b)
+			return
+		}
 		_, _ = w.Write(p.state.json())
 	case r.URL.Path == "/local/open" && r.Method == http.MethodPost:
 		var in struct {
