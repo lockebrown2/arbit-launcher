@@ -177,7 +177,7 @@ func TestRelayURL(t *testing.T) {
 			t.Errorf("relayURL(%q) = %q, %v", in, got, err)
 		}
 	}
-	if !strings.HasPrefix(strings.Join(chromeArgs(9, "/p"), " "), "--remote-debugging-port=9 --remote-debugging-address=127.0.0.1 --user-data-dir=/p") {
+	if !strings.HasPrefix(strings.Join(chromeArgs(9, "/p"), " "), "--remote-debugging-port=9 --user-data-dir=/p") {
 		t.Error("chrome args")
 	}
 }

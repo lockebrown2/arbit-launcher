@@ -17,8 +17,9 @@ next to yours and **can use every site you are logged in to**. While it is attac
 controlled by automated test software"; no launcher setting can remove that. Ctrl+C disconnects and leaves your Chrome
 open. `--dedicated` always uses the separate profile, as does `--profile`.
 
-The launcher looks for a Chrome on `http://127.0.0.1:9222` first, then for the `DevToolsActivePort` file in Google
-Chrome's default user data folder.
+The launcher reads the port and websocket path from the `DevToolsActivePort` file in the default user data folder of
+Google Chrome, then Chrome Beta, Dev, Canary and Chromium, and last tries `http://127.0.0.1:9222`. The terminal says which
+one it attached to, or why it opened the separate profile.
 
 ## Run
 
@@ -43,11 +44,14 @@ Flags: `--pair`, `--key`, `--server` (default `https://agent.arbitapi.com`; `ws:
 Chrome's side panel).
 Google Chrome is found automatically and preferred over Edge, then Chromium (standard install folders; `PATH` on Linux).
 Use Google Chrome for Google accounts: Google's sign-in refuses Chromium and Chrome for Testing ("This browser or app may
-not be secure"). The launcher passes neither `--enable-automation` nor `--disable-blink-features=AutomationControlled`,
-which make Chrome show a warning bar. Its DevTools pipe sets `navigator.webdriver`, so it hides that over DevTools in every
-page and frame before the page's scripts run. The profile folder is kept between runs, so Google logins stay signed in.
+not be secure"). The launcher starts Chrome with only `--remote-debugging-port`, `--user-data-dir`, `--no-first-run` and
+`--no-default-browser-check` (and `--start-minimized` with `--background`), so `navigator.webdriver` is false without any
+script in the pages. The profile folder is kept between runs, so Google logins stay signed in.
 
-Config and profile live in: Windows `%AppData%\arbit-launcher`, macOS `~/Library/Application Support/arbit-launcher`,
+The profile is `.arbit/chrome-profile` in your home folder. One from launcher 0.4.0 or older (`arbit-agent-profile` in the
+config folder) is moved there on the first run, with its logins.
+
+The config lives in: Windows `%AppData%\arbit-launcher`, macOS `~/Library/Application Support/arbit-launcher`,
 Linux `~/.config/arbit-launcher`.
 
 ## Build (Go 1.22+, no cgo)
@@ -79,8 +83,7 @@ cannot use it). Writes also need an `X-Arbit-Panel` header.
 The side panel is a small extension the launcher writes to `extension/` in the config folder each run; its
 `config.js` (mode 0600) holds the panel address and this run's secret, which it sends as an `X-Arbit-Panel-Key`
 header instead of the cookie. Google Chrome ignores `--load-extension` since version 137, so the launcher installs
-it with `Extensions.loadUnpacked` over a private DevTools pipe (`--remote-debugging-pipe`,
-`--enable-unsafe-extension-debugging`) that only the launcher holds. The relay hides `chrome-extension://` pages
+it with `Extensions.loadUnpacked` over its DevTools websocket. The relay hides `chrome-extension://` pages
 from `/json/list`, so the agent and the live view never treat the panel as a tab. The key or token never reaches the page: the panel proxies
 only `/api/tasks*` and `/api/sessions*` to the server and adds `Authorization` itself.
 

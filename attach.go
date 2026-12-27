@@ -32,120 +32,237 @@ const (
 	allowTimeout = 2 * time.Minute // how long to wait for the user to click Allow
 )
 
+// activePortFile is where Chrome writes its DevTools address when remote debugging is turned on: the port on line 1,
+// the browser websocket's path on line 2.
+const activePortFile = "DevToolsActivePort"
+
 type endpoint struct {
 	WS   string // ws://127.0.0.1:<port>/devtools/browser/<id>
 	Asks bool   // Chrome asks the user to allow the connection
 }
 
-// findEndpoint looks for a Chrome that already accepts DevTools connections: one started with --remote-debugging-port
-// on port, else the one that wrote DevToolsActivePort in userData.
-func findEndpoint(port int, userData string) (endpoint, bool) {
-	if ws, err := versionEndpoint(port); err == nil {
-		return endpoint{WS: ws}, true
+// userDataDir is where one of the user's browsers keeps its profiles.
+type userDataDir struct{ Name, Dir string }
+
+var (
+	errNoDiscovery = errors.New("/json/version answers 404")
+	errNotAllowed  = errors.New("the connection was not allowed in Chrome")
+)
+
+// attachExisting connects to a Chrome the user already has open: one that wrote DevToolsActivePort in dirs, best first,
+// else one on 127.0.0.1:port. It returns nil when there is none to use, and logs why.
+func attachExisting(port int, dirs []userDataDir) *Browser {
+	const fallback = "opening a separate profile instead"
+	try := func(name string, ep endpoint) (br *Browser, stop bool) {
+		logf("found %s at %s", name, ep.WS)
+		if ep.Asks {
+			logf("click Allow in %s (\"Allow remote debugging?\") to let Arbit use it", name)
+		}
+		br, product, err := attachChrome(ep)
+		if err == nil {
+			logf("attached to existing Chrome (%s, your own window and logins)", product)
+			return br, true
+		}
+		var ne net.Error
+		if ep.Asks && (errors.Is(err, errNotAllowed) || errors.As(err, &ne) && ne.Timeout()) {
+			logf("could not attach to %s (%v); %s", name, err, fallback) // the user's answer: do not ask in another browser
+			return nil, true
+		}
+		logf("could not attach to %s (%v)", name, err)
+		return nil, false
 	}
-	if userData != "" {
-		if ws, err := activePortEndpoint(filepath.Join(userData, "DevToolsActivePort")); err == nil {
-			return endpoint{WS: ws, Asks: true}, true
+	for _, d := range dirs {
+		file := filepath.Join(d.Dir, activePortFile)
+		ep, err := activePortEndpoint(file)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			logf("%s: not using %s (%v)", d.Name, file, err)
+			continue
+		}
+		if br, stop := try(d.Name, ep); stop {
+			return br
 		}
 	}
-	return endpoint{}, false
+	if ws, err := versionEndpoint(port); err == nil {
+		if br, stop := try(fmt.Sprintf("Chrome on port %d", port), endpoint{WS: ws}); stop {
+			return br
+		}
+	}
+	logf("no running Chrome with remote debugging on (checked %s in %d browser folders, and http://127.0.0.1:%d); %s",
+		activePortFile, len(dirs), port, fallback)
+	logf("to use your own Chrome, turn on remote debugging at chrome://inspect/#remote-debugging and start the launcher again")
+	return nil
 }
 
-// versionEndpoint asks 127.0.0.1:port for its browser websocket. Headless browsers and Electron apps are not the
-// user's Chrome window, so they do not count.
-func versionEndpoint(port int) (string, error) {
-	cl := http.Client{Timeout: time.Second}
+// versionInfo is what a browser answers on /json/version.
+type versionInfo struct {
+	Browser   string `json:"Browser"`
+	UserAgent string `json:"User-Agent"`
+	WS        string `json:"webSocketDebuggerUrl"`
+}
+
+// discover asks 127.0.0.1:port for its browser websocket.
+func discover(port int) (versionInfo, error) {
+	var v versionInfo
+	cl := http.Client{Timeout: 2 * time.Second}
 	resp, err := cl.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
 	if err != nil {
-		return "", err
+		return v, err
 	}
 	defer resp.Body.Close()
-	var v struct {
-		Browser   string `json:"Browser"`
-		UserAgent string `json:"User-Agent"`
-		WS        string `json:"webSocketDebuggerUrl"`
+	if resp.StatusCode == http.StatusNotFound {
+		return v, errNoDiscovery
 	}
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("port %d answered %s", port, resp.Status)
+		return v, fmt.Errorf("port %d answered %s", port, resp.Status)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&v); err != nil {
-		return "", err
+		return v, err
 	}
 	u, err := url.Parse(v.WS)
-	if err != nil || !strings.HasPrefix(u.Path, "/devtools/browser/") || !strings.HasPrefix(v.Browser, "Chrome/") ||
-		strings.Contains(v.UserAgent, "Electron/") || strings.Contains(v.UserAgent, "HeadlessChrome") {
+	if err != nil || !strings.HasPrefix(u.Path, "/devtools/browser/") {
+		return v, fmt.Errorf("port %d is not a browser", port)
+	}
+	v.WS = fmt.Sprintf("ws://127.0.0.1:%d%s", port, u.Path)
+	return v, nil
+}
+
+// versionEndpoint is discover for the user's own Chrome window, which headless browsers and Electron apps are not.
+func versionEndpoint(port int) (string, error) {
+	v, err := discover(port)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(v.Browser, "Chrome/") || strings.Contains(v.UserAgent, "Electron/") || strings.Contains(v.UserAgent, "HeadlessChrome") {
 		return "", fmt.Errorf("port %d is not a Chrome window", port)
 	}
-	return fmt.Sprintf("ws://127.0.0.1:%d%s", port, u.Path), nil
+	return v.WS, nil
 }
 
-// activePortEndpoint reads DevToolsActivePort (the port, then the websocket path). Chrome can leave the file behind
-// when it quits, so the port must be listening too.
-func activePortEndpoint(file string) (string, error) {
+// parseActivePort reads the two lines of DevToolsActivePort.
+func parseActivePort(b []byte) (port int, path string, err error) {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 2 {
+		return 0, "", errors.New("it does not hold a port and a websocket path")
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(lines[0]), 10, 16)
+	if err != nil || n == 0 {
+		return 0, "", fmt.Errorf("line 1 is not a port: %q", lines[0])
+	}
+	path = strings.TrimSpace(lines[1])
+	if !strings.HasPrefix(path, "/devtools/browser/") || strings.ContainsAny(path, " ?#") {
+		return 0, "", fmt.Errorf("line 2 is not a browser websocket path: %q", path)
+	}
+	return int(n), path, nil
+}
+
+// activePortEndpoint is the address in a DevToolsActivePort file. Chrome can leave the file behind when it quits, so
+// the port must answer like a Chrome too. That is asked over HTTP: a websocket would already prompt the user.
+func activePortEndpoint(file string) (endpoint, error) {
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return "", err
+		return endpoint{}, err
 	}
-	f := strings.Fields(string(b))
-	if len(f) < 2 || !strings.HasPrefix(f[1], "/devtools/browser/") {
-		return "", errors.New("unexpected DevToolsActivePort")
-	}
-	port, err := strconv.ParseUint(f[0], 10, 16)
-	if err != nil || port == 0 {
-		return "", errors.New("unexpected DevToolsActivePort")
-	}
-	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+	port, path, err := parseActivePort(b)
 	if err != nil {
-		return "", err
+		return endpoint{}, err
 	}
-	c.Close()
-	return fmt.Sprintf("ws://127.0.0.1:%d%s", port, f[1]), nil
+	ep := endpoint{WS: fmt.Sprintf("ws://127.0.0.1:%d%s", port, path)}
+	switch ws, err := versionEndpoint(port); {
+	case errors.Is(err, errNoDiscovery): // turned on at chrome://inspect
+		ep.Asks = true
+	case err != nil:
+		return endpoint{}, fmt.Errorf("no Chrome there now: %w", err)
+	case ws != ep.WS:
+		return endpoint{}, fmt.Errorf("left over: port %d now belongs to another browser", port)
+	}
+	return ep, nil
 }
 
-// chromeUserData is Google Chrome's default User Data folder, "" when unknown.
-func chromeUserData() string {
+// userDataDirs lists the default User Data folders of the user's browsers, best first.
+func userDataDirs() []userDataDir {
+	base, err := os.UserConfigDir() // ~/Library/Application Support on macOS, ~/.config on Linux
 	if runtime.GOOS == "windows" {
-		if d := os.Getenv("LOCALAPPDATA"); d != "" {
-			return filepath.Join(d, "Google", "Chrome", "User Data")
-		}
-		return ""
+		base = os.Getenv("LOCALAPPDATA")
 	}
-	d, err := os.UserConfigDir() // ~/Library/Application Support on macOS, ~/.config on Linux
-	if err != nil {
-		return ""
+	if err != nil || base == "" {
+		return nil
 	}
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(d, "Google", "Chrome")
-	}
-	return filepath.Join(d, "google-chrome")
+	return userDataDirsIn(runtime.GOOS, base)
 }
 
-// attachChrome connects to a running Chrome. With ep.Asks it blocks until the user answers Chrome's prompt.
-func attachChrome(ep endpoint) (*Browser, error) {
+func userDataDirsIn(goos, base string) []userDataDir {
+	dir := func(name string, elem ...string) userDataDir {
+		return userDataDir{name, filepath.Join(append([]string{base}, elem...)...)}
+	}
+	switch goos {
+	case "windows":
+		return []userDataDir{
+			dir("Google Chrome", "Google", "Chrome", "User Data"),
+			dir("Chrome Beta", "Google", "Chrome Beta", "User Data"),
+			dir("Chrome Dev", "Google", "Chrome Dev", "User Data"),
+			dir("Chrome Canary", "Google", "Chrome SxS", "User Data"),
+			dir("Chromium", "Chromium", "User Data"),
+		}
+	case "darwin":
+		return []userDataDir{
+			dir("Google Chrome", "Google", "Chrome"),
+			dir("Chrome Beta", "Google", "Chrome Beta"),
+			dir("Chrome Dev", "Google", "Chrome Dev"),
+			dir("Chrome Canary", "Google", "Chrome Canary"),
+			dir("Chromium", "Chromium"),
+		}
+	}
+	return []userDataDir{
+		dir("Google Chrome", "google-chrome"),
+		dir("Chrome Beta", "google-chrome-beta"),
+		dir("Chrome Dev", "google-chrome-unstable"),
+		dir("Chrome Canary", "google-chrome-canary"),
+		dir("Chromium", "chromium"),
+	}
+}
+
+// attachChrome connects to a running Chrome and checks that it answers commands. With ep.Asks it blocks until the user
+// answers Chrome's prompt. product is what Chrome calls itself, like Chrome/144.0.0.0.
+func attachChrome(ep endpoint) (b *Browser, product string, err error) {
 	d := websocket.Dialer{HandshakeTimeout: allowTimeout}
 	ws, resp, err := d.Dial(ep.WS, nil)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusForbidden {
-			return nil, errors.New("the connection was not allowed in Chrome")
+			return nil, "", errNotAllowed
 		}
-		return nil, err
+		return nil, "", err
 	}
-	b := &Browser{Attached: true, Done: make(chan struct{}), ws: ws}
+	b = &Browser{Attached: true, Done: make(chan struct{}), ws: ws}
 	b.CDP = newCDP(func(msg []byte) error { return ws.WriteMessage(websocket.TextMessage, msg) })
 	b.Shared = newSharedChrome(b.CDP, ep.WS)
 	go func() {
-		for {
-			_, msg, err := ws.ReadMessage()
-			if err != nil {
-				break
-			}
-			b.CDP.handle(msg)
-		}
-		ws.Close()
-		b.CDP.fail()
+		readCDP(ws, b.CDP)
 		close(b.Done)
 	}()
-	return b, nil
+	var v struct {
+		Product string `json:"product"`
+	}
+	if err := b.CDP.call("Browser.getVersion", map[string]any{}, &v); err != nil {
+		b.Close()
+		return nil, "", err
+	}
+	return b, v.Product, nil
+}
+
+// readCDP hands Chrome's messages to c until the websocket closes.
+func readCDP(ws *websocket.Conn, c *cdpClient) {
+	for {
+		_, msg, err := ws.ReadMessage()
+		if err != nil {
+			break
+		}
+		c.handle(msg)
+	}
+	ws.Close()
+	c.fail()
 }
 
 // sharedChrome serves the server's connections to one Chrome over the launcher's single websocket to it.
