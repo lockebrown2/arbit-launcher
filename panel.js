@@ -176,6 +176,7 @@ async function status() {
       : 'The agent works in a separate Chrome profile. To use your own logins, open chrome://inspect/#remote-debugging in Chrome, allow remote debugging, and start the launcher again.';
     $('srv').textContent = s.server + (s.message ? ' · ' + s.message : '');
     connected = s.connected && s.browser; site = s.site || '';
+    rejected = !!s.rejected; pairBox();
     $('auto').checked = !!s.autostart; $('suggest').style.display = s.asked ? 'none' : '';
   } catch (e) { $('conn').textContent = 'launcher stopped'; $('conn').className = 'pill2 off'; connected = false; site = ''; }
   bwState();
@@ -187,28 +188,37 @@ async function setAuto(on) {
 $('auto').onchange = () => setAuto($('auto').checked);
 $('autoyes').onclick = () => setAuto(true);
 $('autono').onclick = () => setAuto(false);
-// the credits left, as on the agent page. A key without a balance (the account owner's own) has no limit to show
+// the credits left, as on the agent page
 let trialKey = false, balAt = 0;
 async function balance() {
   balAt = Date.now();
   const el = $('bal');
   try {
-    const b = await api('/api/trial'), n = b.credits; trialKey = b.kind === 'trial';
-    if (n == null) return noLimit(el);
+    const b = await api('/api/trial'), n = b.credits || 0; trialKey = b.kind === 'trial';
+    noCredits = false; pairBox();
     const low = n < 20 && !(b.overage || {}).enabled;
     setHtml(el, (n < 0 ? `<span><b>0</b> credits, ${Number(-n).toLocaleString()} of overage</span>` : `<span><b>${Number(n).toLocaleString()}</b> credits</span>`) +
       (low ? '<button type="button" data-do="site" data-page="buy">Buy credits &#8599;</button>' : ''));
     el.title = trialKey ? 'Free trial credits left' : 'Credits left on this key, shared with the agent page and Arbit Chat'; el.classList.toggle('low', low); el.hidden = false;
     if (trialKey && !bwPicked && $('bw').value === 'desktop') { $('bw').value = cfg.cloud_browser ? 'auto' : 'local'; bwState(); }
   } catch (e) {
-    if (e.status === 404) noLimit(el);  // the server's answer for a key without a balance
+    // a login without a credit account (the 404 is an older server's answer): it can run nothing until it is paired again
+    if (e.code === 'credits_required' || e.status === 404) { el.hidden = true; noCredits = true; pairBox(); }
     else if ([401, 403].includes(e.status)) el.hidden = true;
   }  // anything else is a hiccup: what is shown stays
 }
-function noLimit(el) {
-  setHtml(el, 'No credit limit'); el.classList.remove('low'); el.hidden = false;
-  el.title = 'The key this launcher uses has no credit balance: its tasks are not billed per step.';
+// ---- pairing again, with the account whose credits pay for the tasks
+let noCredits = false, rejected = false;
+function pairBox() {
+  $('pairbox').style.display = noCredits || rejected ? '' : 'none';
+  $('pairmsg').textContent = rejected ? 'This launcher is no longer signed in to Arbit. Pair it again:'
+    : 'This launcher is not connected to an account with credits, so it can\'t run tasks. Pair it with yours:';
 }
+DO.pair = async () => {
+  $('pairerr').textContent = '';
+  try { await post('/local/pair', {code: $('paircode').value.trim()}); $('paircode').value = ''; noCredits = rejected = false; pairBox(); await balance(); refresh(); }
+  catch (e) { $('pairerr').textContent = e.message; }
+};
 
 // ---- where the task runs. My Chrome is picked each time the panel opens: the others cost up to 4 credits a step
 let bwPicked = false, running = false;

@@ -63,7 +63,7 @@ It works like the agent page: attach files, follow-ups, recipes, History, format
   its Run button, in the agent's own tab; when the page no longer matches, the agent does the task instead. A task that
   may have typed a password, card number or one-time code can't be saved. Each recipe runs in the browser it was saved in.
 - **History** lists what ran in your Chrome or was started from the panel. Clear history deletes only those.
-- **Credits** left show at the top, live while a task runs. A key without a balance shows "No credit limit".
+- **Credits** left show at the top, live while a task runs. A launcher without a credit account asks to be paired again, right in the panel.
 - **Open agent page** and **Account** open the agent page in your normal browser, without your key in the
   link. Billing and API keys are managed there.
 

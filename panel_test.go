@@ -18,7 +18,7 @@ func TestPanelGuardAndProxy(t *testing.T) {
 	}))
 	defer api.Close()
 	st := &State{Server: api.URL}
-	p, err := NewPanel(api.URL, "lt-secret-token", st)
+	p, err := NewPanel(api.URL, NewLogin("lt-secret-token"), st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestPanelGuardAndProxy(t *testing.T) {
 
 func TestPanelOpensOnlyTheAgentPagesLinks(t *testing.T) {
 	st := &State{}
-	p, err := NewPanel("wss://agent.example.com", "lt-secret-token", st)
+	p, err := NewPanel("wss://agent.example.com", NewLogin("lt-secret-token"), st)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -285,6 +285,7 @@
   header .links { width:100%; display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
   header .links button { margin:0; background:transparent; color:var(--acc); border:1px solid #2c3a66; border-radius:999px; padding:3px 11px; font-size:12px; }
   header .links button:hover { background:#151b2e; }
+  #paircode { width:120px; text-transform:uppercase; letter-spacing:1px; } #pairerr { color:var(--bad); }
   #bal { margin-left:auto; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
   #bal:not([hidden]) { display:flex; align-items:center; gap:8px; }
   #bal b { color:var(--text); font-size:14px; } #bal.low b { color:var(--bad); }
@@ -326,6 +327,7 @@
   <label class="auto" title="Start the launcher when you sign in to this computer"><input id="auto" type="checkbox"> Start at login</label>
   <div class="links"><button type="button" data-do="site" data-page="agent" title="Opens the agent page in your normal browser">Open agent page &#8599;</button><button type="button" data-do="site" data-page="account" title="Credits, API keys and passkeys, on the agent page">Account &#8599;</button><span id="bal" hidden></span></div>
   <div id="srv"></div></header>
+<div id="pairbox" class="warnbar" style="display:none"><span id="pairmsg"></span><br>1. <button type="button" class="ghost" data-do="site" data-page="setup">Get a pairing code &#8599;</button> on the agent page, signed in to your account with credits.<br>2. Enter it here: <input id="paircode" maxlength="9" placeholder="ABCD-2345" autocomplete="off" aria-label="Pairing code"> <button type="button" data-do="pair">Pair</button><div id="pairerr" role="alert"></div></div>
 <div id="suggest" class="warnbar" style="display:none">Start Arbit automatically when you sign in, so your computer is always ready for tasks? It runs quietly in the background and you can turn it off here any time.<br><button id="autoyes">Start at login</button><button id="autono" class="ghost">Not now</button></div>
 <main>
   <aside>
