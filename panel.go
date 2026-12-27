@@ -32,6 +32,7 @@ type State struct {
 	Browser   bool   `json:"browser"`
 	Mode      string `json:"mode"` // "attached" (the user's own Chrome) or "dedicated" (the launcher's profile)
 	Server    string `json:"server"`
+	Site      string `json:"site"`   // the agent page, https://host
 	Paired    bool   `json:"paired"` // true: a launcher token; false: an API key
 	Message   string `json:"message,omitempty"`
 	Autostart bool   `json:"autostart"` // start at login is on
@@ -62,10 +63,18 @@ type Panel struct {
 	Port   int
 	secret string
 	proxy  *httputil.ReverseProxy
+	site   string // the agent page, https://host
 	state  *State
 	// SetAutostart turns start at login on or off and remembers the answer.
 	SetAutostart func(on bool) error
+	// Open shows a link in the user's normal browser (openURL; tests replace it).
+	Open func(u string) error
 }
+
+// sitePages are the agent page's links the panel opens, by name: the page never sends an address, and none carries
+// the key.
+var sitePages = map[string]string{"agent": "/", "account": "/?account=1", "buy": "/?buy=1", "chat": "/#chat=1",
+	"docs": "/developers"}
 
 func NewPanel(server, authSecret string, st *State) (*Panel, error) {
 	base, err := httpBase(server)
@@ -77,7 +86,8 @@ func NewPanel(server, authSecret string, st *State) (*Panel, error) {
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
 	}
-	p := &Panel{secret: hex.EncodeToString(b), state: st}
+	p := &Panel{secret: hex.EncodeToString(b), state: st, site: base, Open: openURL}
+	st.set(func(s *State) { s.Site = base })
 	p.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
@@ -87,6 +97,7 @@ func NewPanel(server, authSecret string, st *State) (*Panel, error) {
 			r.Out.Header.Del("Referer")
 			r.Out.Header.Del("X-Arbit-Panel")
 			r.Out.Header.Del("X-Arbit-Panel-Key")
+			r.Out.Header.Set("X-Arbit-Client", "launcher") // the server marks its tasks as this panel's
 			if authSecret != "" {
 				r.Out.Header.Set("Authorization", "Bearer "+authSecret)
 			}
@@ -96,11 +107,21 @@ func NewPanel(server, authSecret string, st *State) (*Panel, error) {
 	return p, nil
 }
 
-// apiAllowed is what the page may reach on the server: the task and session endpoints (the same ones a launcher
-// token may use).
-func apiAllowed(path string) bool {
-	return !strings.Contains(path, "..") && (path == "/api/tasks" || strings.HasPrefix(path, "/api/tasks/") ||
-		path == "/api/sessions" || strings.HasPrefix(path, "/api/sessions/"))
+// apiAllowed is what the page may reach on the server: tasks, sessions and recipes (the same a launcher token may
+// use), the server's settings and, read only, the credits left. Billing, API keys and pairing are not reachable.
+func apiAllowed(method, path string) bool {
+	if strings.Contains(path, "..") {
+		return false
+	}
+	if path == "/api/config" || path == "/api/trial" {
+		return method == http.MethodGet
+	}
+	for _, p := range []string{"/api/tasks", "/api/sessions", "/api/recipes", "/api/batches"} {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +153,7 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:")
 		_, _ = w.Write(panelHTML)
 	case r.URL.Path == "/panel.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -160,7 +181,26 @@ func (p *Panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(p.state.json())
-	case apiAllowed(r.URL.Path):
+	case r.URL.Path == "/local/open" && r.Method == http.MethodPost:
+		var in struct {
+			Page string `json:"page"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&in)
+		w.Header().Set("Content-Type", "application/json")
+		path, ok := sitePages[in.Page]
+		if !ok {
+			http.Error(w, `{"detail":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		link := p.site + path
+		if err := p.Open(link); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			b, _ := json.Marshal(map[string]string{"detail": "Could not open your browser. The address is " + link})
+			_, _ = w.Write(b)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	case apiAllowed(r.Method, r.URL.Path):
 		p.proxy.ServeHTTP(w, r)
 	default:
 		http.NotFound(w, r)
