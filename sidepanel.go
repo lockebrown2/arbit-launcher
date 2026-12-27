@@ -52,6 +52,7 @@ type pipeCDP struct {
 	mu      sync.Mutex
 	next    int
 	pending map[int]chan pipeReply
+	onEvent func(method, sessionID string, params json.RawMessage) // called on the reader goroutine; must not block
 }
 
 type pipeReply struct {
@@ -80,14 +81,26 @@ func (c *pipeCDP) read(r *os.File) {
 			return
 		}
 		var m struct {
-			ID     int             `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
+			ID        int             `json:"id"`
+			Method    string          `json:"method"`
+			Params    json.RawMessage `json:"params"`
+			SessionID string          `json:"sessionId"`
+			Result    json.RawMessage `json:"result"`
+			Error     *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(msg[:len(msg)-1], &m) != nil || m.ID == 0 {
-			continue // events
+		if json.Unmarshal(msg[:len(msg)-1], &m) != nil {
+			continue
+		}
+		if m.ID == 0 {
+			c.mu.Lock()
+			on := c.onEvent
+			c.mu.Unlock()
+			if on != nil && m.Method != "" {
+				on(m.Method, m.SessionID, m.Params)
+			}
+			continue
 		}
 		c.mu.Lock()
 		ch := c.pending[m.ID]
@@ -106,6 +119,11 @@ func (c *pipeCDP) read(r *os.File) {
 
 // call sends one browser-level command and waits up to 10 s for its reply.
 func (c *pipeCDP) call(method string, params any, out any) error {
+	return c.callSession("", method, params, out)
+}
+
+// callSession sends a command to an attached target's session ("" for the browser).
+func (c *pipeCDP) callSession(sessionID, method string, params any, out any) error {
 	c.mu.Lock()
 	if c.pending == nil {
 		c.mu.Unlock()
@@ -115,7 +133,11 @@ func (c *pipeCDP) call(method string, params any, out any) error {
 	id := c.next
 	ch := make(chan pipeReply, 1)
 	c.pending[id] = ch
-	b, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": params})
+	m := map[string]any{"id": id, "method": method, "params": params}
+	if sessionID != "" {
+		m["sessionId"] = sessionID
+	}
+	b, _ := json.Marshal(m)
 	_, err := c.w.Write(append(b, 0))
 	c.mu.Unlock()
 	if err != nil {
