@@ -3,7 +3,7 @@
 <title>Arbit on this computer</title>
 <style>
   /* The look of the agent page (agent.arbitapi.com), rule for rule where the panel shows the same thing. */
-  :root { --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --muted:#8b93a7; --acc:#7c9cff; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; }
+  :root { --bg:#0a0b10; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --muted:#8b93a7; --acc:#7c9cff; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.5 ui-sans-serif,system-ui,sans-serif; background:var(--bg); color:var(--text); }
   main { display:grid; grid-template-columns: 320px 1fr; min-height: calc(100vh - 57px); }
@@ -342,8 +342,8 @@
         <button id="run" title="Run (Enter)">Run</button></div>
       <div id="filenames" class="filenames"></div>
       <div class="row"><label for="bw">Browser</label>
-        <select id="bw"><option value="desktop">My Chrome (1 credit/step)</option>
-          <option value="auto">Auto (1–4 credits/step)</option><option value="local">Datacenter (1 credit/step)</option><option value="cloud">Stealth (4 credits/step)</option></select>
+        <select id="bw"><option value="desktop">Local Chrome (1 credit/step)</option>
+          <option value="auto">Auto (1–4 credits/step)</option><option value="local">Standard (1 credit/step)</option><option value="cloud">Stealth (4 credits/step)</option></select>
         <input id="country" maxlength="4" size="4" aria-label="Proxy country" title="Proxy country (two letters, or none)" style="display:none"></div>
       <div id="bwhint" class="bwhint"></div>
       <label class="keep" id="replay-row" title="On: when you send a task you already ran successfully, the agent repeats its saved steps (a recipe) instead of working it out again: faster, cheaper and the same every time. If the page has changed, the agent takes over. Off: the agent does every task from scratch, and nothing is replayed or saved."><input type="checkbox" id="usereplay" checked> Use replay steps</label>
@@ -352,7 +352,7 @@
       <div id="formerr" class="formerr"></div>
       <div class="sess" id="sess"><span id="sess-text"></span><span class="sessinfo" id="sess-info" role="button" tabindex="0" title="How sessions work" aria-label="How sessions work" aria-expanded="false">?</span><span class="sessbtns"><button id="sess-end">End session</button></span><div class="sessnote" id="sess-note"></div></div>
     </div>
-    <div id="rcbox" style="display:none"><div class="listbar rchead" id="rc-head" role="button" tabindex="0" aria-expanded="false" aria-controls="rcbody" title="Saved Recipes are the ones you saved; Auto-saved ones are kept after each task that completed. A recipe repeats its steps, faster and without guessing, for 1 credit plus 1 step per 4 actions it repeats."><span><span class="rcarrow" aria-hidden="true">▸</span> Recipes <span id="rc-count" class="rccount"></span></span></div>
+    <div id="rcbox" style="display:none"><div class="listbar rchead" id="rc-head" role="button" tabindex="0" aria-expanded="false" aria-controls="rcbody" title="Saved Recipes are the ones you saved; Auto-saved ones are deleted 12 hours after their last run unless you save them. A recipe repeats its steps, faster and without guessing, for 1 credit plus 1 step per 4 actions it repeats."><span><span class="rcarrow" aria-hidden="true">▸</span> Recipes <span id="rc-count" class="rccount"></span></span></div>
       <div id="rcbody" hidden><div id="rclist"></div></div></div>
     <div class="listbar rchead" id="hist-head" role="button" tabindex="0" aria-expanded="true" aria-controls="histbody" title="Tasks that ran in your Chrome or were started here. Recipe runs are grouped under their recipe."><span><span class="rcarrow" aria-hidden="true">▸</span> History <span id="hist-count" class="rccount"></span></span><button class="ghost" id="clear" title="Delete the finished tasks listed here and end their sessions. Tasks you ran on the website are kept.">Clear history</button></div>
     <div id="histbody"><div id="list"><div class="empty">No tasks yet.</div></div></div>

@@ -56,10 +56,10 @@ Linux `~/.config/arbit-launcher`.
 
 It works like the agent page: attach files, follow-ups, recipes, History, formatted answers, the files the agent made.
 
-- **Browser** says where a task runs. **My Chrome** (the default each time the panel opens) runs everything on this
-  computer, 1 credit per step. **Datacenter** (1), **Auto** (1, and 4 after a site blocks it) and **Stealth** (4) run in a
+- **Browser** says where a task runs. **Local Chrome** (the default each time the panel opens) runs everything on this
+  computer, 1 credit per step. **Standard** (1), **Auto** (1, and 4 after a site blocks it) and **Stealth** (4) run in a
   browser on Arbit's servers, which the panel shows live, with **Take control**. They work while your Chrome is closed.
-- **Recipes** repeat a task's steps. In My Chrome a recipe is kept only when you press Save as recipe and runs only from
+- **Recipes** repeat a task's steps. In Local Chrome a recipe is kept only when you press Save as recipe and runs only from
   its Run button, in the agent's own tab; when the page no longer matches, the agent does the task instead. A task that
   may have typed a password, card number or one-time code can't be saved. Each recipe runs in the browser it was saved in.
 - **History** lists what ran in your Chrome or was started from the panel. Clear history deletes only those.
