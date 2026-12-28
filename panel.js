@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ago = t => t ? new Date(t * 1000).toLocaleTimeString() : '';
 const LIVE = ['queued', 'running', 'paused'];
-const KIND = {desktop: 'My Chrome', local: 'Datacenter', cloud: 'Stealth'};
+const KIND = {desktop: 'Local Chrome', local: 'Standard', cloud: 'Stealth'};
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // sel: the task shown. curSession: the session the next task continues, or endedSession when it is over (the next task
 // continues it from a summary).
@@ -200,7 +200,6 @@ async function balance() {
     setHtml(el, (n < 0 ? `<span><b>0</b> credits, ${Number(-n).toLocaleString()} of overage</span>` : `<span><b>${Number(n).toLocaleString()}</b> credits</span>`) +
       (low ? '<button type="button" data-do="site" data-page="buy">Buy credits &#8599;</button>' : ''));
     el.title = trialKey ? 'Free trial credits left' : 'Credits left on this key, shared with the agent page and Arbit Chat'; el.classList.toggle('low', low); el.hidden = false;
-    if (trialKey && !bwPicked && $('bw').value === 'desktop') { $('bw').value = cfg.cloud_browser ? 'auto' : 'local'; bwState(); }
   } catch (e) {
     // a login without a credit account (the 404 is an older server's answer): it can run nothing until it is paired again
     if (e.code === 'credits_required' || e.status === 404) { el.hidden = true; noCredits = true; pairBox(); }
@@ -220,8 +219,8 @@ DO.pair = async () => {
   catch (e) { $('pairerr').textContent = e.message; }
 };
 
-// ---- where the task runs. My Chrome is picked each time the panel opens: the others cost up to 4 credits a step
-let bwPicked = false, running = false;
+// ---- where the task runs. Local Chrome is picked each time the panel opens: the others cost up to 4 credits a step
+let running = false;
 const HINT = {desktop: 'Everything runs in your Chrome, on this computer, with your IP and logins.',
   auto: 'Starts in a browser on our servers and switches to Stealth only if a site blocks it; only the steps after the switch cost 4 credits.',
   local: 'A fast browser on our servers. It has none of your logins.',
@@ -230,14 +229,14 @@ function bwState() {
   const v = $('bw').value, mine = v === 'desktop';
   $('country').style.display = ['cloud', 'auto'].includes(v) ? '' : 'none';
   $('replay-row').style.display = mine ? 'none' : '';  // in your Chrome a recipe runs only when you pick it
-  const off = mine && (!connected || trialKey);
-  $('bwhint').textContent = !off ? HINT[v] : trialKey ? 'A free trial runs on our servers. Your own Chrome needs a paid plan: see Account.'
+  const off = mine && !connected;
+  $('bwhint').textContent = !off ? HINT[v]
     : 'Your Chrome is not connected. Start the launcher again, or pick another browser to run on our servers.';
   $('bwhint').classList.toggle('off', off);
   $('ph2').textContent = mine ? 'The agent works in this Chrome window. Watch it, or click in it any time.' : 'The agent works in a browser on our servers. Watch it here, or take control any time.';
   $('run').disabled = running || !site || off;
 }
-$('bw').onchange = () => { bwPicked = true; bwState(); renderSession(); };
+$('bw').onchange = () => { bwState(); renderSession(); };
 async function loadConfig() {
   try { cfg = await api('/api/config'); } catch (e) { return false; }
   if (cfg.default_max_steps) $('steps').value = cfg.default_max_steps;
@@ -321,7 +320,7 @@ function renderSession() {
     '<p><b>End session</b>: ends it now and deletes its memory, screenshots, files and inbox logins. Its tasks stay in History.</p>');
   if (!on) return;
   const left = sessInfo.keep_left == null ? null : Math.max(0, sessInfo.keep_left - (Date.now() - sessAt) / 1000);
-  $('sess-text').textContent = `Session ${curSession.slice(0, 6)} (${KIND[sessInfo.browser] || 'My Chrome'}) · ${plural((sessInfo.tasks || []).length, 'task')}` +
+  $('sess-text').textContent = `Session ${curSession.slice(0, 6)} (${KIND[sessInfo.browser] || 'Local Chrome'}) · ${plural((sessInfo.tasks || []).length, 'task')}` +
     (sessInfo.busy ? ' · working' : !sessInfo.browser_open ? ' · browser closed' : '') + (left == null ? '' : ` · ${leftText(left)} left`);
 }
 $('sess-info').onclick = () => { sessHelp = !sessHelp; renderSession(); };
@@ -436,7 +435,7 @@ function renderRecipes() {
   $('rc-head').setAttribute('aria-expanded', open); $('rcbody').hidden = !open;
   const saved = rcs.filter(r => r.saved_by_user), auto = rcs.filter(r => !r.saved_by_user);
   $('rclist').innerHTML = `<div class="rcsec">Saved Recipes</div>` + (saved.map(recipeRow).join('') || `<div class="item" style="font-size:12px;color:var(--muted)">None yet: Save as recipe under a result, or Save one below.</div>`) +
-    (auto.length ? `<div class="rcsec auto">Auto-saved <small>· kept after each task that completed on our servers</small></div>` + auto.map(recipeRow).join('') : '');
+    (auto.length ? `<div class="rcsec auto">Auto-saved <small>· deleted 12 hours after the last run unless you Save</small></div>` + auto.map(recipeRow).join('') : '');
   const x = $('rc-rn');
   if (x) {
     x.focus(); x.select();
@@ -696,7 +695,7 @@ DO.group = d => { openGroups.has(d.id) ? openGroups.delete(d.id) : openGroups.ad
 DO.pick = async d => {
   sel = d.id;
   const t = tasks.find(x => x.id === d.id), sid = t && t.session_id;
-  if (t && t.browser && !fits(t.browser)) { $('bw').value = t.browser; bwPicked = true; bwState(); }
+  if (t && t.browser && !fits(t.browser)) { $('bw').value = t.browser; bwState(); }
   if (sid && sid !== curSession) {
     const s = await api('/api/sessions/' + sid).catch(() => null);
     if (s && s.open) { curSession = sid; endedSession = null; sessInfo = s; sessAt = Date.now(); } else { curSession = null; endedSession = sid; endedKind = t.browser; sessInfo = null; }
@@ -823,7 +822,7 @@ DO.stealth = async (d, el) => {  // the same task again, in the browser that sol
   const task = shown.task;
   if (!await ask('Switch to Stealth?', 'This task stops and starts again in Stealth, which costs 4 credits per step.', 'Switch to Stealth')) return;
   await DO.stop(d, el);
-  $('bw').value = 'cloud'; bwPicked = true; curSession = endedSession = null; sessInfo = null; $('task').value = task; taskPh(); bwState(); $('run').click();
+  $('bw').value = 'cloud'; curSession = endedSession = null; sessInfo = null; $('task').value = task; taskPh(); bwState(); $('run').click();
 };
 function showLive(t, on, c, st) {
   const paused = st === 'paused', waited = c.since ? ` (${Math.round(Date.now() / 1000 - c.since)}s)` : '', cap = paused && c.captcha && t.browser === 'local' ? c.captcha : null, id = esc(t.id);
