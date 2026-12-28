@@ -6,6 +6,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const ago = t => t ? new Date(t * 1000).toLocaleTimeString() : '';
 const LIVE = ['queued', 'running', 'paused'];
 const KIND = {desktop: 'Local Chrome', local: 'Standard', cloud: 'Stealth'};
+const DEVIATION = {corrected: 'corrected', confirmed: 'checked', warning: 'check answer', stopped: 'recipe stopped', agent_finished: 'agent took over'};  // a recipe run that differed
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // sel: the task shown. curSession: the session the next task continues, or endedSession when it is over (the next task
 // continues it from a summary).
@@ -415,9 +416,12 @@ function recipeRow(r) {
   const open = rcOpen === r.recipe_id, saved = !!r.saved_by_user, name = r.name || r.task;
   const nm = rcRename === r.recipe_id ? `<input class="rn" id="rc-rn" data-do="" data-id="${id}" maxlength="80" aria-label="Recipe name" value="${esc(name)}">`
     : `<div class="t" title="${esc(r.task)}">${esc(name)}</div>` + (saved ? `<button class="pen" title="Rename" aria-label="Rename this recipe" data-do="renameRecipe" data-id="${id}">&#9998;</button>` : '');
-  const val = saved ? `<label class="val ${r.validate_locked ? 'locked' : ''}" data-do="" title="${r.validate_locked
-      ? 'This recipe clicks and types, so the agent always reads its answer off the page.'
-      : 'The model checks the replayed answer before you get it: 1 more step per run.'}"><input type="checkbox" ${r.validate_answer ? 'checked' : ''} ${r.validate_locked ? 'disabled' : ''} data-ch="validate" data-id="${id}"> Validate final answer <span>+1 model step per run</span></label>` : '';
+  const mode = r.deterministic_only === true ? 'true' : r.deterministic_only || 'false', no = r.strict_refusal;
+  const val = saved ? `<div class="val" data-do=""><label for="rc-m-${id}">Deterministic only</label><select id="rc-m-${id}" data-ch="mode" data-id="${id}">` +
+    [['false', 'Off: the agent can help'], ['hybrid', 'Hybrid: AI checks'], ['true', 'Strict: no AI']].map(([v, l]) =>
+      `<option value="${v}" ${v === mode ? 'selected' : ''} ${v === 'true' && no ? 'disabled' : ''}>${l}${v === 'true' && no ? ' (doesn\'t qualify)' : ''}</option>`).join('') + `</select></div>` +
+    (no ? `<div class="valnote"><b>Doesn't qualify for Strict:</b> AI has to read the page for its answer.${mode === 'true' ? ' <b>It won\'t run until you choose Hybrid or Off.</b>' : ''}</div>`
+      : mode === 'true' ? `<div class="valnote">Runs without AI. If a step fails, you're charged for the steps that ran.</div>` : '') : '';
   return `<div class="item rc ${saved ? 'saved' : 'auto'}" data-do="openRecipe" data-id="${id}"><div class="nm">${nm}</div>` +
     (r.name && r.name !== r.task ? `<div class="sub" title="${esc(r.task)}">${esc(r.task)}</div>` : '') +
     `<div class="m"><span class="badge kind" title="Runs in this kind of browser, the one it was saved in">${KIND[r.browser] || esc(r.browser)}</span> ${meta}</div>` + val +
@@ -448,7 +452,7 @@ async function patchRecipe(id, body) {
   await reloadRecipes(); refresh();
 }
 DO.renameRecipe = d => { rcRename = d.id; renderRecipes(); };
-CH.validate = el => patchRecipe(el.dataset.id, {validate_answer: el.checked});
+CH.mode = el => patchRecipe(el.dataset.id, {deterministic_only: el.value === 'hybrid' ? 'hybrid' : el.value === 'true'});
 DO.pinRecipe = (d, el) => { el.disabled = true; patchRecipe(d.id, {saved_by_user: true}); };
 DO.openRecipe = d => { rcOpen = rcOpen === d.id ? null : d.id; renderRecipes(); };
 async function recipeTask(path, body, btn) {  // starts a task from a recipe or a result, and shows it
@@ -662,6 +666,7 @@ function histRow(t, {child, sid, active, ups = 0, left, endSid, run} = {}) {
   const n = acts.split('<button').length - 1;
   return `<div class="item ${child ? 'child' : ''} ${run ? 'rcrun' : ''} ${t.id === sel ? 'sel' : ''} ${n > 2 ? 'acts3' : n > 1 ? 'acts2' : ''}" data-do="pick" data-id="${id}"><div class="hact">${acts}</div>` +
     `<div class="t" title="${esc(t.task)}">${run ? `Run #${t.run_number}` : esc(t.task)}</div><span class="badge ${esc(t.status)}">${esc(t.status)}</span> ` +
+    (t.deviation && !live ? `<span class="badge paused" title="${esc(t.deviation.message)}">${DEVIATION[t.deviation.outcome] || 'check answer'}</span> ` : '') +
     (t.control && t.control.state === 'paused' ? '<span class="badge paused">needs you</span> ' : '') + (child ? '' : `<span class="badge kind">${KIND[t.browser] || ''}</span> `) +
     (sid ? `<span class="badge ${active ? 'active' : 'ended'}" title="Session ${esc(sid.slice(0, 6))}. ${active ? 'Kept: your next task in this session continues with full memory and files' : 'Ended: continuing it starts from a summary of its tasks'}">${active ? 'Active' + (left ? ' · ' + leftText(left) + ' left' : '') : 'Ended'}</span> ` : '') +
     `<span class="meta">${ago(t.created)}${t.status === 'completed' ? doneStats(t) : ''}${b ? ` · ${b.index} of ${b.of}` + (b.variable ? ` · ${esc(b.variable)} = ${esc(b.value)}` : '') : ''}</span></div>`;
@@ -753,6 +758,7 @@ function resultHtml(t) {
   const live = LIVE.includes(t.status), id = esc(t.id);
   let out = (t.result ? `<div class="box outbox md">${renderMd(t.result)}<button class="ghost copy" data-do="copyOut" data-k="result">Copy</button></div>` : '') +
     (t.error ? `<div class="box err outbox">${linkify(t.error)}<button class="ghost copy" data-do="copyOut" data-k="error">Copy</button></div>` : '');
+  if (t.deviation && t.deviation.message && !`${t.result || ''}${t.error || ''}`.includes(t.deviation.message)) out += `<div class="box">${esc(t.deviation.message)}</div>`;
   outputs = t.outputs || [];
   if (outputs.length) out += `<div class="box"><div style="margin-bottom:8px"><b>Files the agent made</b></div><div class="ofiles">` + outputs.map((f, i) =>
     `<div class="ofile">${/\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name) ? `<img data-of="${i}" alt="${esc(f.name)}">` : ''}<span>${esc(f.name)} (${f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB'})</span>` +
