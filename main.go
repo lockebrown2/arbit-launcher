@@ -362,23 +362,34 @@ func fatal(format string, a ...any) {
 
 // runTunnel keeps one websocket to the server until ctx ends, reconnecting with backoff, and at once after pairing
 // again. With canPair (there is a control panel) a refused login waits for that; without, it ends the launcher.
+// What the server has open in the browser stays open meanwhile (session.go), but not past a new login.
 func runTunnel(ctx context.Context, endpoint string, login *Login, br *Browser, canPair bool) error {
 	backoff := time.Second
+	var held *session
+	end := func() {
+		if held != nil {
+			held.end()
+			held = nil
+		}
+	}
+	defer func() { end() }()
 	for ctx.Err() == nil {
 		started := time.Now()
 		key, changed := login.Get()
 		c, cancel := until(ctx, changed)
-		err := tunnelOnce(c, endpoint, key, br)
+		err := tunnelOnce(c, endpoint, key, br, &held)
 		replaced := c.Err() != nil
 		cancel()
 		if ctx.Err() != nil {
 			return nil
 		}
 		if replaced {
+			end()
 			backoff = time.Second
 			continue
 		}
 		if errors.Is(err, errRefused) && canPair {
+			end()
 			logf("%v", err)
 			state.set(func(s *State) { s.Connected, s.Rejected, s.Message = false, true, "not signed in: pair again" })
 			select {
@@ -394,6 +405,11 @@ func runTunnel(ctx context.Context, endpoint string, login *Login, br *Browser, 
 		}
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
+		}
+		if held != nil && backoff > 3*time.Second { // a task may be waiting for this
+			if _, _, ok := held.resume(); ok {
+				backoff = 3 * time.Second
+			}
 		}
 		logf("disconnected (%v); retrying in %s", err, backoff)
 		msg := fmt.Sprintf("reconnecting in %s", backoff)
@@ -420,11 +436,28 @@ const errRefused = fatalErr("the server did not accept this launcher's key or pa
 
 func (e fatalErr) Error() string { return string(e) }
 
-func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
+// quietFor is how long a tunnel may bring nothing, not even an answer to a ping, before it counts as dead. Without it a
+// laptop that changed networks went on listening to the old connection for minutes.
+const quietFor, pingEvery = 30 * time.Second, 10 * time.Second
+
+// tunnelOnce serves one tunnel until it ends. *held is the session of the tunnel before, if any; the server says whether
+// it goes on, else a new one takes its place.
+func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser, held **session) error {
 	h := http.Header{}
 	if key != "" {
 		h.Set("Authorization", "Bearer "+key)
 	}
+	onTask := func(text string) { logf("task running: %s", oneLine(text)) }
+	if *held == nil {
+		*held = newSession(br, onTask)
+	}
+	id, got, ok := (*held).resume()
+	if !ok {
+		*held = newSession(br, onTask)
+		id, got, _ = (*held).resume()
+	}
+	h.Set("Arbit-Resume", id)
+	h.Set("Arbit-Got", itoa(got))
 	d := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
 	ws, resp, err := d.DialContext(ctx, endpoint, h)
 	if err != nil {
@@ -437,26 +470,52 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 	ws.SetReadLimit(64 << 20)
 
 	var wmu sync.Mutex
-	send := func(f Frame) error {
+	write := func(b []byte) error {
 		wmu.Lock()
 		defer wmu.Unlock()
-		return ws.WriteJSON(f)
+		return ws.WriteMessage(websocket.TextMessage, b)
 	}
-	mux := NewMux(br.Port, send, func(text string) { logf("task running: %s", oneLine(text)) })
-	mux.Shared = br.Shared
-	defer mux.CloseAll()
+	var plain *Mux // serves a server without sessions; it ends with the tunnel
+	defer func() {
+		if plain != nil {
+			plain.CloseAll()
+		} else {
+			(*held).pause(holdFor)
+		}
+	}()
 	logf("connected to %s", ws.RemoteAddr())
 	state.set(func(s *State) { s.Connected, s.Rejected, s.Message = true, false, "" })
 	defer state.set(func(s *State) { s.Connected = false })
 
+	over := make(chan struct{})
+	defer close(over)
+	alive := func() { _ = ws.SetReadDeadline(time.Now().Add(quietFor)) }
+	pongs := false // the first one sets the limit: a server that answers pings
+	ws.SetPongHandler(func(string) error { pongs = true; alive(); return nil })
+	go func() {
+		t := time.NewTicker(pingEvery)
+		defer t.Stop()
+		for {
+			_ = ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(pingEvery))
+			select {
+			case <-over:
+				return
+			case <-t.C:
+			}
+		}
+	}()
 	go func() { // Ctrl+C: close the tunnel
-		<-ctx.Done()
+		select {
+		case <-over:
+			return
+		case <-ctx.Done():
+		}
 		wmu.Lock()
 		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "bye"), time.Now().Add(time.Second))
 		wmu.Unlock()
 		ws.Close()
 	}()
-	for {
+	for first := true; ; first = false {
 		_, data, err := ws.ReadMessage()
 		if err != nil {
 			var ce *websocket.CloseError
@@ -470,11 +529,45 @@ func tunnelOnce(ctx context.Context, endpoint, key string, br *Browser) error {
 			}
 			return err
 		}
+		if pongs {
+			alive()
+		}
 		f, err := parseFrame(data)
 		if err != nil {
 			continue
 		}
-		mux.Handle(f)
+		if first {
+			if f.Op != "hello" { // a server from before sessions: nothing it had open is left
+				(*held).end()
+				plain = NewMux(br.Port, func(f Frame) error {
+					b, err := json.Marshal(f)
+					if err != nil {
+						return err
+					}
+					return write(b)
+				}, onTask)
+				plain.Shared = br.Shared
+			} else {
+				if f.Status != 200 && got > 0 { // it gave the session up: a new one, under the name it was told
+					(*held).end()
+					*held = newSession(br, onTask)
+					(*held).id = id
+				}
+				if !(*held).start(f.Seq, write) {
+					return errEnded
+				}
+				if f.Status == 200 {
+					logf("going on where the last connection stopped")
+				}
+				continue
+			}
+		}
+		if plain != nil {
+			plain.Handle(f)
+		} else if !(*held).take(f) {
+			(*held).end()
+			return errors.New("the server's messages have a gap")
+		}
 	}
 }
 
