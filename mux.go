@@ -20,6 +20,7 @@ import (
 //	msg:   one websocket message in either direction (Data; base64 when B is set, for binary messages).
 //	close: either side ended the connection.
 //	task:  the server tells the launcher a task is starting (Data is its text); nothing is sent back.
+//	hello, ack: see session.go.
 type Frame struct {
 	Conn   int    `json:"conn"`
 	Op     string `json:"op"`
@@ -27,6 +28,7 @@ type Frame struct {
 	Data   string `json:"data,omitempty"`
 	B      bool   `json:"b,omitempty"`
 	Status int    `json:"status,omitempty"`
+	Seq    int    `json:"seq,omitempty"` // numbers the frames of a session (session.go)
 }
 
 // allowed is the whole surface the tunnel exposes: the DevTools discovery endpoints and the DevTools sockets.
