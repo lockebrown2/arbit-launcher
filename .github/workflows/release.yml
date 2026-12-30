@@ -1,18 +1,20 @@
 name: release
+# Every push builds and tests; a v* tag also publishes the release.
 on:
   push:
+    branches: ["**"]
     tags: ["v*"]
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - run: go vet ./... && go test ./...
+      - run: go vet ./... && GOOS=darwin go vet ./... && go test ./...
       - name: Build
         env:
           CGO_ENABLED: "0"
@@ -22,7 +24,69 @@ jobs:
             os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
             GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "dist/arbit-launcher-$os-$arch$ext" .
           done
-          cd dist && sha256sum * > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+
+  mac-app:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: bin
+      - env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '0.0.0' }}
+        run: packaging/macos-app.sh bin/arbit-launcher-darwin-arm64 bin/arbit-launcher-darwin-amd64 "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: dist/
+
+  mac-test:
+    needs: mac-app
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel] # Apple Silicon, Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      - name: Install, open like a double-click, and wait for the launcher in Terminal
+        run: |
+          uname -m
+          (cd dist && shasum -a 256 *.zip > SHA256SUMS && cat SHA256SUMS)
+          export ARBIT_DOWNLOAD="file://$PWD/dist"
+          ARBIT_NO_OPEN=1 sh install.sh
+          exe="/Applications/Arbit Launcher.app/Contents/MacOS/arbit-launcher"
+          "$exe" --forget
+          env -u TERM sh < install.sh # again, as an update, through a pipe; this one opens it
+          for i in $(seq 30); do
+            if ps -axo tty,command | grep "^ttys.*$exe"; then exit 0; fi
+            sleep 1
+          done
+          echo "the launcher did not start in Terminal"; ps -axo tty,command | grep -i -e arbit -e Terminal; exit 1
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [build, mac-app, mac-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

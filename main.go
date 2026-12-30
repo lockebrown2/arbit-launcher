@@ -151,6 +151,9 @@ func logf(format string, a ...any) {
 }
 
 func main() {
+	if openInTerminal() {
+		return
+	}
 	key := flag.String("key", "", "your Arbit agent API key (saved for next time)")
 	server := flag.String("server", "", "Arbit server (default "+defaultServer+")")
 	chrome := flag.String("chrome", "", "path to Chrome, Edge or Chromium (default: find one)")

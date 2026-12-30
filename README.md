@@ -21,9 +21,25 @@ The launcher reads the port and websocket path from the `DevToolsActivePort` fil
 Google Chrome, then Chrome Beta, Dev, Canary and Chromium, and last tries `http://127.0.0.1:9222`. The terminal says which
 one it attached to, or why it opened the separate profile.
 
+## Install on a Mac (Intel or Apple Silicon)
+
+Paste this in Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lockebrown2/arbit-launcher/main/install.sh | sh
+```
+
+It puts **Arbit Launcher** in Applications and opens it. After that, open it like any app; it runs in a Terminal window.
+Run the same command again to update. You need Google Chrome.
+
+The app is not signed with an Apple Developer ID, so macOS blocks a copy downloaded in a web browser. The command above
+avoids that. If you downloaded `Arbit-Launcher-macos.zip` yourself, move the app to Applications and run
+`xattr -dr com.apple.quarantine "/Applications/Arbit Launcher.app"` once.
+
 ## Run
 
-1. Get the binary for your OS (below).
+1. Get the launcher: on a Mac, as above; else the binary for your OS from the
+   [latest release](https://github.com/lockebrown2/arbit-launcher/releases/latest).
 2. In the Arbit web page click **Pair** (next to Browser) to get a one-time code, then run `./arbit-launcher` and enter
    it (or `./arbit-launcher --pair K7QX-92MD`). The launcher gets a token that only opens the tunnel; your API key
    never leaves the browser. The token is saved in the OS config folder (mode 0600) and can be revoked with
@@ -78,7 +94,8 @@ GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/arbit-
 GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/arbit-launcher-linux-amd64 .
 ```
 
-macOS: unsigned binaries are quarantined; run `xattr -d com.apple.quarantine arbit-launcher-darwin-*` once.
+The Mac app: `packaging/macos-app.sh <arm64 binary> <amd64 binary> <version> <out dir>`, on a Mac.
+macOS: unsigned binaries downloaded in a browser are quarantined; run `chmod +x` and `xattr -d com.apple.quarantine arbit-launcher-darwin-*` once.
 Windows: SmartScreen may warn about an unsigned binary.
 
 ## Protocol

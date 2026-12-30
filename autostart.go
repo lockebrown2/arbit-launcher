@@ -65,6 +65,11 @@ func exePath() (string, error) {
 	return p, nil
 }
 
+// openedAsApp: exe is inside a macOS .app and was started by Finder or the Dock, which pass no arguments and no TERM.
+func openedAsApp(exe string, args bool, term string) bool {
+	return strings.Contains(exe, ".app/Contents/MacOS/") && !args && term == ""
+}
+
 func autostartEnabled() bool {
 	if runtime.GOOS == "windows" {
 		return exec.Command("reg", "query", runKey, "/v", runValue).Run() == nil
