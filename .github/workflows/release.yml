@@ -31,7 +31,7 @@ jobs:
 
   mac-app:
     needs: build
-    runs-on: macos-15
+    runs-on: macos-15-intel # makes the app for both; GitHub is often out of Apple Silicon machines
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -76,7 +76,10 @@ jobs:
           echo "the launcher did not start in Terminal"; ps -axo tty,command | grep -i -e arbit -e Terminal; exit 1
 
   release:
-    if: github.ref_type == 'tag'
+    # A failed Mac test stops the release; one GitHub had no machine for ("cancelled") does not.
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' &&
+      needs.mac-app.result == 'success' && contains(fromJSON('["success", "cancelled"]'), needs.mac-test.result)
     needs: [build, mac-app, mac-test]
     runs-on: ubuntu-latest
     permissions:
