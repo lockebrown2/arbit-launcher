@@ -439,7 +439,7 @@ function renderRecipes() {
   $('rc-head').setAttribute('aria-expanded', open); $('rcbody').hidden = !open;
   const saved = rcs.filter(r => r.saved_by_user), auto = rcs.filter(r => !r.saved_by_user);
   $('rclist').innerHTML = `<div class="rcsec">Saved Recipes</div>` + (saved.map(recipeRow).join('') || `<div class="item" style="font-size:12px;color:var(--muted)">None yet: Save as recipe under a result, or Save one below.</div>`) +
-    (auto.length ? `<div class="rcsec auto">Auto-saved <small>· deleted 12 hours after the last run unless you Save</small></div>` + auto.map(recipeRow).join('') : '');
+    (auto.length ? `<div class="rcsec auto">Auto-saved <small>· deleted 12 hours after the last run, 30 days once reused, unless you Save</small></div>` + auto.map(recipeRow).join('') : '');
   const x = $('rc-rn');
   if (x) {
     x.focus(); x.select();
