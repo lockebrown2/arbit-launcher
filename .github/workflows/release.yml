@@ -46,13 +46,9 @@ jobs:
           name: mac-app
           path: dist/
 
-  mac-test:
+  mac-test-intel:
     needs: mac-app
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel] # Apple Silicon, Intel
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -60,27 +56,23 @@ jobs:
         with:
           name: mac-app
           path: dist
-      - name: Install, open like a double-click, and wait for the launcher in Terminal
-        run: |
-          uname -m
-          (cd dist && shasum -a 256 *.zip > SHA256SUMS && cat SHA256SUMS)
-          export ARBIT_DOWNLOAD="file://$PWD/dist"
-          ARBIT_NO_OPEN=1 sh install.sh
-          exe="/Applications/Arbit Launcher.app/Contents/MacOS/arbit-launcher"
-          "$exe" --forget
-          env -u TERM sh < install.sh # again, as an update, through a pipe; this one opens it
-          for i in $(seq 30); do
-            if ps -axo tty,command | grep "^ttys.*$exe"; then exit 0; fi
-            sleep 1
-          done
-          echo "the launcher did not start in Terminal"; ps -axo tty,command | grep -i -e arbit -e Terminal; exit 1
+      - run: packaging/test-macos-app.sh
+
+  mac-test-arm: # reported, but no release waits for it: GitHub often has no machine for it
+    needs: mac-app
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      - run: packaging/test-macos-app.sh
 
   release:
-    # A failed Mac test stops the release; one GitHub had no machine for ("cancelled") does not.
-    if: >-
-      !cancelled() && github.ref_type == 'tag' && needs.build.result == 'success' &&
-      needs.mac-app.result == 'success' && contains(fromJSON('["success", "cancelled"]'), needs.mac-test.result)
-    needs: [build, mac-app, mac-test]
+    if: github.ref_type == 'tag'
+    needs: [build, mac-app, mac-test-intel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
