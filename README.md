@@ -21,16 +21,33 @@ The launcher reads the port and websocket path from the `DevToolsActivePort` fil
 Google Chrome, then Chrome Beta, Dev, Canary and Chromium, and last tries `http://127.0.0.1:9222`. The terminal says which
 one it attached to, or why it opened the separate profile.
 
-## Install on a Mac (Intel or Apple Silicon)
+## Use it on a Mac (Intel or Apple Silicon)
 
-Paste this in Terminal:
+The first time:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/lockebrown2/arbit-launcher/main/install.sh | sh
-```
+1. Install [Google Chrome](https://www.google.com/chrome/) if you don't have it.
+2. Open **Terminal** (Cmd+Space, type "Terminal", press Enter).
+3. Paste this and press Enter:
 
-It puts **Arbit Launcher** in Applications and opens it. After that, open it like any app; it runs in a Terminal window.
-Run the same command again to update. You need Google Chrome.
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/lockebrown2/arbit-launcher/main/install.sh | sh
+   ```
+
+   It puts **Arbit Launcher** in Applications and opens it in a new Terminal window, which asks for a pairing code.
+4. On the Arbit web page, sign in and click **Pair** (next to Browser). Copy the code, paste it into that window and
+   press Enter.
+5. Chrome opens with the Arbit panel at the side. Type a task there, or choose **Browser: Local Chrome** on the Arbit
+   web page.
+
+After that:
+
+- Open **Arbit Launcher** from Applications or Spotlight. It remembers the pairing.
+- Keep its Terminal window open while you use it. Press Ctrl+C in it to stop.
+- To have it start by itself, turn on **Start at login** in the panel.
+- To update, run the command from step 3 again.
+
+By default it uses a separate Chrome profile. To use the Chrome you are logged in to, see
+[above](#use-your-own-logged-in-chrome).
 
 The app is not signed with an Apple Developer ID, so macOS blocks a copy downloaded in a web browser. The command above
 avoids that. If you downloaded `Arbit-Launcher-macos.zip` yourself, move the app to Applications and run
