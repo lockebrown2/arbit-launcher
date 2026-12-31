@@ -226,10 +226,12 @@ const HINT = {desktop: 'Everything runs in your Chrome, on this computer, with y
   auto: 'Starts in a browser on our servers and switches to Stealth only if a site blocks it; only the steps after the switch cost 4 credits.',
   local: 'A fast browser on our servers. It has none of your logins.',
   cloud: 'A residential IP that solves CAPTCHAs by itself. It has none of your logins.'};
+const REPLAY_ANY = $('replay-row').title, REPLAY_MINE = 'On: Run on a saved recipe repeats its recorded steps. Off: Run gives the agent the recipe\'s task and it does it from scratch, looking at the page as it is now (for a game, or anything that is different each time).';
 function bwState() {
   const v = $('bw').value, mine = v === 'desktop';
   $('country').style.display = ['cloud', 'auto'].includes(v) ? '' : 'none';
-  $('replay-row').style.display = mine ? 'none' : '';  // in your Chrome a recipe runs only when you pick it
+  // in your Chrome only a recipe you pick replays, so there the switch is about those
+  $('replay-row').title = mine ? REPLAY_MINE : REPLAY_ANY;
   const off = mine && !connected;
   $('bwhint').textContent = !off ? HINT[v]
     : 'Your Chrome is not connected. Start the launcher again, or pick another browser to run on our servers.';
@@ -255,7 +257,7 @@ let endedKind = 'desktop';
 const REPLAY_PREF = 'arbit_use_replay';
 $('usereplay').checked = localStorage.getItem(REPLAY_PREF) !== '0';
 $('usereplay').onchange = () => localStorage.setItem(REPLAY_PREF, $('usereplay').checked ? '1' : '0');
-const replayMode = () => $('usereplay').checked || $('bw').value === 'desktop' ? 'auto' : 'off';
+const replayMode = () => $('usereplay').checked ? 'auto' : 'off';
 
 // ---- the task box: Enter runs, Shift+Enter adds a line
 let presearch = false;  // an example that needs a web search first turns it on
@@ -468,7 +470,8 @@ const needChrome = r => {  // a recipe of your own Chrome needs it connected
   if (r.browser !== 'desktop' || connected) return false;
   oops(new Error('This recipe runs in your own Chrome, which is not connected. Start the launcher again, then run it.'), 'Your Chrome is not connected'); return true;
 };
-DO.runRecipe = (d, el) => { const r = rcp(d.id); if (!needChrome(r)) recipeTask('/api/tasks', {recipe_id: d.id, browser: r.browser, search: 'off'}, el); };
+DO.runRecipe = (d, el) => { const r = rcp(d.id); if (!needChrome(r)) recipeTask('/api/tasks', {recipe_id: d.id, browser: r.browser, search: 'off',
+  ...(replayMode() === 'off' ? {replay: 'off', max_steps: +$('steps').value || 25} : {})}, el); };
 DO.optimize = (d, el) => needChrome(rcp(d.id)) || startOptimize(d.id, el);
 DO.editRecipe = d => {
   const r = rcp(d.id); if (needChrome(r)) return;
@@ -773,7 +776,7 @@ function resultHtml(t) {
       `<button class="ghost" data-do="runWithAgent" title="Run the same task again with the agent doing it from scratch (no replay)">Run with Agent</button><button class="ghost" data-do="hideBar" data-id="${id}" title="Keep the recipe as it is">Do not save</button></div>`;
   }
   if (savedRecipe.has(t.id) || t.saved_recipe_id) return out + `<div class="box wfsave saved">Saved under Saved Recipes.</div>`;
-  if (t.can_save_recipe) out += `<div class="box wfsave"><button class="cta" data-do="saveRecipe" data-id="${id}">Save as recipe</button><span>Run it again in one click: it repeats these steps, usually in seconds.</span></div>`;
+  if (t.can_save_recipe) out += `<div class="box wfsave"><button class="cta" data-do="saveRecipe" data-id="${id}">Save as recipe</button><span>Run it again in one click. With Use replay steps on, it repeats these steps; off, the agent does the task afresh.</span></div>`;
   else if (t.recipe_blocked === 'secret') out += `<div class="box wfsave">Not kept as a recipe: it may have typed a password, card number or one-time code.</div>`;
   return out;
 }
